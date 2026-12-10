@@ -77,6 +77,12 @@ const STRINGS = {
     'links.app': 'Fastboot Studio for Windows', 'links.group': 'Telegram group', 'links.dm': 'Message me',
     'links.source': 'Module source',
     'demo': 'Demo data. Open this page from your root manager to see your own phone.',
+    'about.tag': 'Device check, partitions, live kernel log and SHA-256 backups for Fastboot Studio. Read-only, nothing runs at boot.',
+    'about.free': 'Free and open source', 'about.built': 'Built on', 'about.dev': 'Developer',
+    'about.builtBody': 'bin/fbs and the root manager’s WebUI bridge (KernelSU, APatch, MMRL, WebUI X). Backups in /sdcard/FastbootStudio/Backups.',
+    'links.tools': 'All my tools', 'sound.title': 'Button sound',
+    'dial.health': 'health', 'dial.charge': 'charge',
+    'slide.delete': 'Slide to delete', 'slide.deleting': 'Deleting…',
   },
   ar: {
     'tab.device': 'الجهاز', 'tab.parts': 'البارتشنات', 'tab.mods': 'المودات',
@@ -152,6 +158,12 @@ const STRINGS = {
     'links.app': 'برنامج Fastboot Studio للويندوز', 'links.group': 'قروب تيليجرام', 'links.dm': 'راسلني على الخاص',
     'links.source': 'كود الوحدة',
     'demo': 'بيانات تجريبية. افتح الصفحة من تطبيق الروت عشان تشوف جوالك.',
+    'about.tag': 'فحص الجهاز، البارتشنات، لوق الكيرنل المباشر، وباك أب بـ SHA-256 لـ Fastboot Studio. للقراءة فقط، وما يشتغل شي عند الإقلاع.',
+    'about.free': 'مجاني ومفتوح المصدر', 'about.built': 'مبني على', 'about.dev': 'المطوّر',
+    'about.builtBody': 'bin/fbs وجسر WebUI حق تطبيق الروت (KernelSU و APatch و MMRL و WebUI X). الباك أب في /sdcard/FastbootStudio/Backups.',
+    'links.tools': 'كل أدواتي', 'sound.title': 'صوت الأزرار',
+    'dial.health': 'الصحة', 'dial.charge': 'الشحن',
+    'slide.delete': 'اسحب للحذف', 'slide.deleting': 'يحذف…',
   },
 };
 

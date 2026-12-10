@@ -87,9 +87,11 @@ let toastTimer;
 function toast(msg) {
   const t = $('#toast');
   t.textContent = msg;
+  t.setAttribute('role', 'status');
   t.hidden = false;
+  FX.toastIn(t);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
+  toastTimer = setTimeout(() => FX.toastOut(t, () => { t.hidden = true; }), 3200);
 }
 
 async function copy(text) {
@@ -120,20 +122,39 @@ function sheet(title, bodyHtml, buttons) {
     el.onclick = () => { if (b.onClick) b.onClick(); else closeSheet(); };
     row.append(el);
   });
-  $('#sheet').hidden = false;
+  const el = $('#sheet');
+  el.getAnimations({ subtree: true }).forEach(a => a.cancel());
+  sheetOpen++;
+  el.hidden = false;
+  FX.sheetIn(el);
   row.lastElementChild?.focus();
 }
-function closeSheet() { $('#sheet').hidden = true; }
+// The sheet slides away; a sheet opened meanwhile stays open.
+let sheetOpen = 0;
+function closeSheet() {
+  const el = $('#sheet');
+  if (el.hidden) return;
+  const mine = sheetOpen;
+  FX.sheetOut(el, () => { if (mine === sheetOpen) el.hidden = true; });
+}
 $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeSheet(); });
 
 /* ---------------------------------------------------------------- state and tabs */
 
 const S = { info: null, parts: null, view: 'device' };
 
+const VIEWS = ['device', 'parts', 'mods', 'log', 'backup', 'tools'];
 function show(view) {
+  const from = VIEWS.indexOf(S.view), to = VIEWS.indexOf(view);
+  const moved = view !== S.view;
   S.view = view;
   $$('.nav button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.v === view)));
+  // Liquid Tabs: going forward the leading edge moves first, going back the other one.
+  const nav = $('.nav');
+  nav.toggleAttribute('data-back', to < from);
+  nav.style.setProperty('--i', Math.max(0, to));
   $$('.view').forEach(v => { v.hidden = v.id !== 'v-' + view; });
+  if (moved) FX.page($('#v-' + view), to > from ? 1 : -1);
   if (view === 'log') Log.kick();
   if (view === 'device') Cpu.kick();
   if (view === 'mods' && !Mods.data) loadMods();
@@ -184,9 +205,9 @@ function renderDevice() {
   const b = i.battery;
   if (b.health != null) {
     const cls = b.health >= 80 ? 'good' : b.health >= 60 ? 'warn' : 'bad';
-    stats.push(stat(T('stat.battery'), b.health + '%', T('stat.cycles', b.cycles ?? '–', celsius(b.temp_dc, 10)), b.health, cls));
+    stats.push(dial(T('stat.battery'), b.health, T('dial.health'), T('stat.cycles', b.cycles ?? '–', celsius(b.temp_dc, 10)), cls));
   } else if (b.level != null) {
-    stats.push(stat(T('stat.battery'), b.level + '%', T('stat.level', b.level), b.level, ''));
+    stats.push(dial(T('stat.battery'), b.level, T('dial.charge'), T('stat.level', b.level), ''));
   }
   const st = i.storage;
   if (st) {
@@ -202,6 +223,32 @@ function renderDevice() {
   // Memory is live in the CPU card below.
   $('#stats').innerHTML = stats.join('');
   $('#stats').style.gridTemplateColumns = stats.length === 1 ? '1fr' : '';
+  // The ring fills from empty once it is on screen.
+  requestAnimationFrame(() => requestAnimationFrame(() => $$('#stats .dialw').forEach(w => {
+    const v = Number(w.dataset.v), L = Number(w.dataset.l);
+    w.querySelector('.arc').style.strokeDashoffset = (L * (1 - v / 100)).toFixed(1);
+    w.querySelector('.kn').style.transform = `rotate(${(270 * v / 100).toFixed(1)}deg)`;
+    if (!w.dataset.done) { w.dataset.done = '1'; FX.countTo(w.querySelector('.mid b i'), v); }
+  })));
+}
+
+// Range Dial: a 270 degree ring, the knob riding the end of the arc.
+function dial(label, pct, inner, note, cls) {
+  const v = Math.max(0, Math.min(100, Math.round(pct)));
+  const L = (2 * Math.PI * 52 * 0.75).toFixed(1);
+  return `<div class="stat dial ${cls}" role="meter" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${v}" aria-valuetext="${v}%">` +
+    `<span class="l">${esc(label)}</span><div class="dialw" data-v="${v}" data-l="${L}"><svg viewBox="0 0 128 128" aria-hidden="true">` +
+    `<circle class="trk" cx="64" cy="64" r="52" fill="none" stroke-width="10" stroke-linecap="round" stroke-dasharray="${L} 999"/>` +
+    `<circle class="arc" cx="64" cy="64" r="52" fill="none" stroke-width="10" stroke-linecap="round" stroke-dasharray="${L} 999" stroke-dashoffset="${L}"/>` +
+    `<g class="kn"><circle cx="116" cy="64" r="9" stroke-width="4"/></g></svg>` +
+    `<span class="mid"><b><i style="font-style:normal">${v}</i><small>%</small></b><span>${esc(inner)}</span></span></div>` +
+    `<span class="n">${esc(note)}</span></div>`;
+}
+
+// Ghosty in an empty or waiting state: one picture per theme.
+function ghost(kind, text) {
+  return `<div class="ghost"><img class="gimg-d" src="ghosty/${kind}-dark.webp" alt="" width="112" height="112">` +
+    `<img class="gimg-l" src="ghosty/${kind}-light.webp" alt="" width="112" height="112"><p class="note">${esc(text)}</p></div>`;
 }
 
 function stat(label, value, note, pct, cls) {
@@ -302,7 +349,7 @@ $$('#partF .fbtn').forEach(b => b.addEventListener('click', () => {
   renderParts();
 }));
 
-const SUPER_COLORS = ['#3DD6C4', '#7FA7F5', '#B39CF0', '#F0B341', '#F2615C', '#5BD97A', '#E58FD0', '#9AA6B6'];
+const SUPER_COLORS = ['#7BE3C8', '#3FA58C', '#FFC46B', '#8FB3C2', '#FF8A8A', '#8EE6A8', '#C9CDD2', '#5E8F86'];
 
 function renderSuper(s) {
   let total = 0, list = [];
@@ -536,6 +583,7 @@ async function runBackup(set) {
   go.textContent = T('backup.running');
   const rows = $('#progRows');
   rows.innerHTML = '';
+  $('#progGhost').innerHTML = ghost('load', T('backup.running'));
   $('#progCard').hidden = false;
   $('#progBar').style.width = '0';
   let plan = null, doneKb = 0, saved = 0;
@@ -569,6 +617,7 @@ async function runBackup(set) {
         }
       } else if (ev.event === 'finish') {
         $('#progBar').style.width = '100%';
+        $('#progGhost').innerHTML = '';
         toast(T('backup.done', ev.saved) + (ev.failed ? ' · ' + T('backup.failed', ev.failed) : ''));
       }
     });
@@ -587,7 +636,7 @@ async function loadBackups() {
     const b = await fbsJson('backups');
     $('#backupRoot').textContent = b.root;
     if (!b.items.length) {
-      list.innerHTML = `<p class="note">${esc(T('backup.none'))}</p>`;
+      list.innerHTML = ghost('empty', T('backup.none'));
       return;
     }
     list.innerHTML = b.items.map(x => `<div class="bitem" data-name="${esc(x.name)}"><span class="p">${esc(x.name)}/</span>` +
@@ -626,17 +675,71 @@ $('#backupList').addEventListener('click', async e => {
 });
 
 function askDelete(name) {
-  sheet(T('backup.deleteTitle'), `<p class="note">${esc(T('backup.deleteBody', name))}</p>`,
-    [{ label: T('cancel') }, { label: T('backup.delete'), kind: 'danger', onClick: async () => {
-      closeSheet();
-      try {
-        const r = await fbsJson('delete', name);
-        toast(r.ok ? T('backup.deleted') : T('err.generic', r.msg));
-      } catch (e) {
-        toast(T('err.generic', e.message || e));
-      }
-      loadBackups();
-    } }]);
+  sheet(T('backup.deleteTitle'), `<p class="note">${esc(T('backup.deleteBody', name))}</p>` + slider(T('slide.delete'), T('slide.deleting')),
+    [{ label: T('cancel') }]);
+  slideTo($('#sheetBody .slide'), async () => {
+    try {
+      const r = await fbsJson('delete', name);
+      toast(r.ok ? T('backup.deleted') : T('err.generic', r.msg));
+    } catch (e) {
+      toast(T('err.generic', e.message || e));
+    }
+    closeSheet();
+    loadBackups();
+  });
+}
+
+/* Slide to Confirm: the knob commits at 85% of the track; arrows, Enter and End work too. */
+function slider(label, done) {
+  return `<div class="slide"><div class="fill" aria-hidden="true"></div><span class="lbl" aria-hidden="true">${esc(label)}</span>` +
+    `<button type="button" class="knob" role="slider" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">` +
+    `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>` +
+    `<div class="ok" role="status"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round"><path d="M5 12.5l4.5 4.5L19 7"/></svg><span>${esc(done)}</span></div></div>`;
+}
+function slideTo(el, onDone) {
+  const knob = el.querySelector('.knob');
+  let p = 0, drag = null;
+  const max = () => el.clientWidth - knob.offsetWidth - 8;
+  const set = v => {
+    p = Math.min(1, Math.max(0, v));
+    el.style.setProperty('--x', (p * max()).toFixed(1) + 'px');
+    el.style.setProperty('--p', p.toFixed(3));
+    knob.setAttribute('aria-valuenow', Math.round(p * 100));
+  };
+  const commit = () => {
+    drag = null;
+    el.classList.remove('drag');
+    el.classList.add('done');
+    set(1);
+    FX.click();
+    onDone();
+  };
+  const sign = () => (document.documentElement.dir === 'rtl' ? -1 : 1);
+  knob.addEventListener('pointerdown', e => {
+    if (el.classList.contains('done')) return;
+    try { knob.setPointerCapture(e.pointerId); } catch { /* fine without */ }
+    drag = { x0: e.clientX, p0: p };
+    el.classList.add('drag');
+  });
+  knob.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const v = drag.p0 + (e.clientX - drag.x0) * sign() / max();
+    if (v >= 0.85) commit(); else set(v);
+  });
+  const up = () => { if (!drag) return; drag = null; el.classList.remove('drag'); set(0); };
+  knob.addEventListener('pointerup', up);
+  knob.addEventListener('pointercancel', up);
+  knob.addEventListener('keydown', e => {
+    if (el.classList.contains('done')) return;
+    const fw = sign() > 0 ? 'ArrowRight' : 'ArrowLeft', bk = sign() > 0 ? 'ArrowLeft' : 'ArrowRight';
+    let v = p;
+    if (e.key === fw) v += 0.25; else if (e.key === bk) v -= 0.25;
+    else if (e.key === 'Enter' || e.key === ' ' || e.key === 'End') v = 1;
+    else if (e.key === 'Home' || e.key === 'Escape') v = 0;
+    else return;
+    e.preventDefault();
+    if (v >= 0.85) commit(); else set(v);
+  });
 }
 
 /* ---------------------------------------------------------------- modules */
@@ -700,7 +803,7 @@ function renderMods() {
     const counts = [m.files && T('mods.files', m.files), m.props && T('mods.props', m.props)].filter(Boolean).join(' · ');
     return `<tr class="${m.enabled && !m.removing ? '' : 'off'}"><td><div class="mn"><b>${esc(m.name)}</b><small class="ltr">${esc(m.version)}</small></div>` +
       `<div class="pd">${esc(m.id)}${counts ? ' · ' + esc(counts) : ''}</div></td><td><div class="mflags">${flags}</div></td></tr>`;
-  }).join('') : `<tr><td class="note">${esc(T('mods.empty'))}</td></tr>`;
+  }).join('') : `<tr><td>${ghost('empty', T('mods.empty'))}</td></tr>`;
 }
 
 /* ---------------------------------------------------------------- tools */
@@ -715,6 +818,7 @@ function renderTools() {
   ];
   $('#rebootGrid').innerHTML = targets.map(([id, name, cmd, ok, why]) =>
     `<button class="rbtn" data-r="${id}"${ok ? '' : ' disabled'}><b>${name}</b><small class="ltr">${esc(ok ? cmd : why)}</small></button>`).join('');
+  $('#aboutVer').textContent = 'v' + i.fbs;
   kv($('#aboutKv'), [
     [T('about.version'), 'v' + i.fbs + (i.channel === 'beta' ? ' · ' + T('beta') : '')],
     [T('about.backups'), '/sdcard/FastbootStudio/Backups'],
@@ -818,6 +922,7 @@ const LINKS = [
   { id: 'group', url: 'https://t.me/BeNeXTBrO', icon: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 4.5a3 3 0 0 1 0 6M18 14.5c1.8.8 3 2.7 3 5.5"/>' },
   { id: 'dm', url: 'https://t.me/IFOKNR1', icon: '<path d="M21 4 3 11l7 2.5L12.5 21 21 4z"/><path d="m10 13.5 4.5-4.5"/>' },
   { id: 'source', url: 'https://github.com/ifoknr/FastbootStudio-Companion', icon: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/>' },
+  { id: 'tools', url: 'https://ifoknr.com', icon: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>' },
 ];
 function renderLinks() {
   const html = LINKS.filter(l => l.url).map(l =>
@@ -839,6 +944,12 @@ document.addEventListener('click', async e => {
     copy(url);
   }
 });
+
+/* ---------------------------------------------------------------- sound */
+
+$('#soundSw').checked = FX.sound();
+$('#soundSw').addEventListener('change', e => FX.setSound(e.target.checked));
+FX.watchSegs();
 
 /* ---------------------------------------------------------------- fit */
 
@@ -886,7 +997,7 @@ async function start() {
   try {
     S.info = await fbsJson('info');
   } catch {
-    $('#v-device').innerHTML = `<div class="card alert"><p class="note" style="margin:0">${esc(T('err.noroot'))}</p></div>`;
+    $('#v-device').innerHTML = `<div class="card alert"><p class="note" style="margin:0">${esc(T('err.noroot'))}</p></div><div class="card">${ghost('err', '')}</div>`;
     return;
   }
   renderDevice();
