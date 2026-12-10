@@ -83,6 +83,33 @@ const STRINGS = {
     'links.tools': 'All my tools', 'sound.title': 'Button sound',
     'dial.health': 'health', 'dial.charge': 'charge',
     'slide.delete': 'Slide to delete', 'slide.deleting': 'Deleting…',
+
+    'set.custom': 'Custom', 'set.desc.custom': 'The partitions you pick', 'custom.sum': '{0} picked · {1}',
+    'custom.none': 'Pick at least one partition.', 'custom.never': 'never copied: your data, encrypted',
+    'custom.big': 'A large pick: {0}. It can take several minutes.',
+    'backup.hashing': 'hashing…', 'backup.checking': 'Checking {0}',
+    'eta.soon': 'almost done', 'eta.sec': 'about {0} s left', 'eta.min': 'about {0} min left',
+    'archive.go': 'Archive', 'archive.running': 'Archiving…', 'archive.done': 'Archive ready · {0}',
+    'share.go': 'Share', 'share.opened': 'The share sheet is open. Pick an app there.', 'share.title': 'Send it yourself',
+    'share.cannot': 'This phone would not open the share sheet for the file, so nothing was sent. The file is here; send it from your file manager:',
+    'share.copy': 'Copy the path',
+    'err.bad-name': '{0} cannot be backed up.', 'err.tar': 'The archive could not be written.',
+    'err.count': 'The archive came out incomplete and was removed.', 'err.missing': 'That backup is no longer there.',
+    'boot.green': 'verified (green)',
+    'boot.odd': 'The bootloader reports {0}, yet root is present. A phone relocked with its owner\'s own key can be both; on any other phone that report was changed, so do not rely on it.',
+    'boot.root': 'Root', 'boot.rootAlso': 'files of {0} are also there', 'boot.dynamic': 'dynamic', 'boot.static': 'static',
+    'stat.life': 'life {0}', 'cpu.offline': 'offline', 'cat.unsure': 'Not in backups',
+    'facts.copy': 'Copy device details',
+    'conflict.remove': 'File removed', 'conflict.remove.body': '{0} removes this path, so what {1} puts there does not show up.',
+    'backup.free': '{0} free on the phone', 'backup.verifyAfter': 'Check every image after the backup',
+    'err.no-sums': 'This backup has no SHA256SUMS file, so there is nothing to check it against.',
+    'err.empty-sums': 'The SHA256SUMS file of this backup is empty, so nothing was checked.',
+    'err.verify': 'The check did not finish.',
+    'restore.title': 'How to restore',
+    'restore.1': "Copy the backup to your PC: Fastboot Studio's Phone page does it and checks every file. Or copy the folder yourself and run sha256sum -c SHA256SUMS in it.",
+    'restore.2': 'Restart the phone to the bootloader (Tools › Restart to). The bootloader has to be unlocked to flash.',
+    'restore.3': "Flash only the partition you need, from Fastboot Studio's Device page or by hand:",
+    'restore.warn': 'Nothing is restored from this page. Flash a backup only to the phone it came from: the critical partitions (IMEI, calibration) of another phone can leave yours without signal or unable to start.',
   },
   ar: {
     'tab.device': 'الجهاز', 'tab.parts': 'البارتشنات', 'tab.mods': 'المودات',
@@ -164,6 +191,33 @@ const STRINGS = {
     'links.tools': 'كل أدواتي', 'sound.title': 'صوت الأزرار',
     'dial.health': 'الصحة', 'dial.charge': 'الشحن',
     'slide.delete': 'اسحب للحذف', 'slide.deleting': 'يحذف…',
+
+    'set.custom': 'مخصص', 'set.desc.custom': 'البارتشنات اللي تختارها', 'custom.sum': '{0} مختار · {1}',
+    'custom.none': 'اختر بارتشن واحد على الأقل.', 'custom.never': 'ما ينسخ: بياناتك وهي مشفّرة',
+    'custom.big': 'اختيار كبير: {0}. ممكن ياخذ كم دقيقة.',
+    'backup.hashing': 'يحسب الهاش…', 'backup.checking': 'يتحقق {0}',
+    'eta.soon': 'قرب يخلص', 'eta.sec': 'باقي تقريباً {0} ث', 'eta.min': 'باقي تقريباً {0} د',
+    'archive.go': 'أرشيف', 'archive.running': 'يجهّز الأرشيف…', 'archive.done': 'الأرشيف جاهز · {0}',
+    'share.go': 'مشاركة', 'share.opened': 'انفتحت نافذة المشاركة. اختر التطبيق منها.', 'share.title': 'أرسله بنفسك',
+    'share.cannot': 'الجوال ما فتح نافذة المشاركة لهالملف، فما انرسل شي. الملف هنا، أرسله من مدير الملفات:',
+    'share.copy': 'انسخ المسار',
+    'err.bad-name': 'ما ينفع ننسخ {0}.', 'err.tar': 'ما قدرت أكتب الأرشيف.',
+    'err.count': 'الأرشيف طلع ناقص وانحذف.', 'err.missing': 'هالنسخة ما عادت موجودة.',
+    'boot.green': 'موثّق (أخضر)',
+    'boot.odd': 'البوت لودر يقول إنه {0}، والروت موجود. الجوال اللي انقفل بمفتاح صاحبه ممكن يكون كذا؛ غير كذا فالكلام هذا متغيّر، فلا تعتمد عليه.',
+    'boot.root': 'الروت', 'boot.rootAlso': 'وملفات {0} باقية', 'boot.dynamic': 'ديناميكي', 'boot.static': 'ثابت',
+    'stat.life': 'العمر {0}', 'cpu.offline': 'متوقف', 'cat.unsure': 'خارج الباك أب',
+    'facts.copy': 'انسخ معلومات الجهاز',
+    'conflict.remove': 'ملف محذوف', 'conflict.remove.body': '{0} يحذف هالمسار، فاللي يحطه {1} هناك ما يبان.',
+    'backup.free': 'الفاضي في الجوال {0}', 'backup.verifyAfter': 'تحقق من كل صورة بعد الباك أب',
+    'err.no-sums': 'هالنسخة ما فيها ملف SHA256SUMS، فما فيه شي نتحقق منه.',
+    'err.empty-sums': 'ملف SHA256SUMS في هالنسخة فاضي، فما انفحص شي.',
+    'err.verify': 'التحقق ما كمل.',
+    'restore.title': 'كيف أسترجع',
+    'restore.1': 'انقل النسخة للكمبيوتر: صفحة «الجوال» في Fastboot Studio تنقلها وتتحقق من كل ملف. أو انسخ المجلد بنفسك وشغّل sha256sum -c SHA256SUMS داخله.',
+    'restore.2': 'أعد تشغيل الجوال على البوت لودر (أدوات › إعادة التشغيل إلى). لازم البوت لودر يكون مفتوح عشان تفلّش.',
+    'restore.3': 'فلّش البارتشن اللي تحتاجه بس، من صفحة الجهاز في Fastboot Studio أو يدوي:',
+    'restore.warn': 'هالصفحة ما تسترجع شي بنفسها. فلّش النسخة على نفس الجوال اللي انأخذت منه بس: البارتشنات المهمة (الـ IMEI والمعايرة) حق جوال ثاني ممكن تخلي جوالك بدون شبكة أو ما يشتغل.',
   },
 };
 
@@ -184,6 +238,9 @@ const i18n = {
     document.documentElement.lang = this.lang;
     document.documentElement.dir = this.lang === 'ar' ? 'rtl' : 'ltr';
     document.querySelectorAll('[data-i]').forEach(el => { el.textContent = this.t(el.dataset.i); });
-    document.querySelectorAll('[data-ph]').forEach(el => { el.placeholder = this.t(el.dataset.ph); });
+    // A placeholder is not a name: the same words go to aria-label, and data-al names a
+    // region that has no visible label (the log box).
+    document.querySelectorAll('[data-ph]').forEach(el => { el.placeholder = this.t(el.dataset.ph); el.setAttribute('aria-label', this.t(el.dataset.ph)); });
+    document.querySelectorAll('[data-al]').forEach(el => { el.setAttribute('aria-label', this.t(el.dataset.al)); });
   },
 };

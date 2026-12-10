@@ -24,16 +24,35 @@ soc_vendor() {
     echo unknown
 }
 
+# I_ROOT becomes the root manager, I_ROOT_ALSO any other one that left its files behind.
+# The manager that is running comes first: it says so itself (APatch and KernelSU set
+# APATCH and KSU for what they start, and each one's own tool answers only where it is
+# installed and on the PATH). The files under /data/adb come last, because a manager that
+# was replaced leaves them there: on their own they would name the old one.
 root_manager() {
-    if [ -e "$R/data/adb/ksud" ]; then
-        echo KernelSU
-    elif [ -e "$R/data/adb/apd" ]; then
-        echo APatch
-    elif [ -d "$R/data/adb/magisk" ]; then
-        echo Magisk
-    else
-        echo unknown
+    I_ROOT=
+    if [ "${APATCH:-}" = true ]; then
+        I_ROOT=APatch
+    elif [ "${KSU:-}" = true ]; then
+        I_ROOT=KernelSU
+    elif magisk -v >/dev/null 2>&1; then
+        I_ROOT=Magisk
+    elif ksud -V >/dev/null 2>&1; then
+        I_ROOT=KernelSU
+    elif apd -V >/dev/null 2>&1; then
+        I_ROOT=APatch
     fi
+    I_ROOT_ALSO=
+    for _m in KernelSU:ksud APatch:apd Magisk:magisk; do
+        [ -e "$R/data/adb/${_m#*:}" ] || continue
+        _m=${_m%%:*}
+        if [ -z "$I_ROOT" ]; then
+            I_ROOT=$_m
+        elif [ "$_m" != "$I_ROOT" ]; then
+            I_ROOT_ALSO="$I_ROOT_ALSO${I_ROOT_ALSO:+, }$_m"
+        fi
+    done
+    [ -n "$I_ROOT" ] || I_ROOT=unknown
 }
 
 # "5.15.148-android13-8-g1234" gives "5.15-android13". Older, non-GKI kernels give nothing.
@@ -89,11 +108,28 @@ boot_state() {
             1) _pstate=locked ;;
         esac
     fi
+    # What the bootloader itself said, before the properties are asked.
+    _bl=$I_DEVSTATE
     [ -n "$I_DEVSTATE" ] || I_DEVSTATE=$_pstate
-    if [ "$I_ROOT" != unknown ] && [ "$I_DEVSTATE" != unlocked ]; then
+    # Root alone does not overrule the bootloader's own word: a phone relocked with its
+    # owner's AVB key starts a rooted image and is locked (its state is yellow). Root does
+    # decide when the bootloader said nothing: then the properties are all there is, and
+    # they are what hiding modules rewrite.
+    if [ "$I_ROOT" != unknown ] && [ "$I_DEVSTATE" != unlocked ] && [ -z "$_bl" ]; then
         I_DEVSTATE=unlocked
         # Root on a phone the bootloader or the properties call locked: they were changed.
         [ "$I_VBSTATE" != green ] || I_VBSTATE=orange
+    fi
+    # The bootloader's word is kept as it is, even "locked" and green beside root, which
+    # do not go together unless that word was rewritten as well (some kernels do). It is
+    # not overruled, only pointed out: I_BL_WORD is what the bootloader said (empty when it
+    # said nothing) and I_ROOT_ODD is true when root is there and it said locked or green.
+    I_BL_WORD=$_bl
+    I_ROOT_ODD=false
+    if [ "$I_ROOT" != unknown ]; then
+        if [ "$_bl" = locked ] || [ "$(bootarg verifiedbootstate)" = green ]; then
+            I_ROOT_ODD=true
+        fi
     fi
     if [ "$I_DEVSTATE" = unlocked ] && [ "$_pstate" = locked ]; then
         I_VB_SPOOFED=true
@@ -132,7 +168,7 @@ collect() {
     elif [ -n "$_p" ] && [ "$_p" != "$I_VBSTATE" ]; then
         I_VB_SPOOFED=true
     fi
-    I_ROOT=$(root_manager)
+    root_manager
     boot_state
 
     rd "$R/proc/sys/kernel/osrelease"; I_KERNEL=$REPLY
@@ -175,10 +211,10 @@ info_json() {
     printf '"platform":%s,"soc":%s,"arch":%s,"slot":%s,"dynamic":%s,"treble":%s,"vndk":%s,' \
         "$(js "$I_PLATFORM")" "$(js "$I_SOC")" "$(js "$I_ARCH")" "$(js "$I_SLOT")" \
         "$(jb "$I_DYNAMIC")" "$(jb "$I_TREBLE")" "$(js "$I_VNDK")"
-    printf '"boot":{"vbstate":%s,"device_state":%s,"locked":%s,"spoofed":%s},' \
-        "$(js "$I_VBSTATE")" "$(js "$I_DEVSTATE")" "$(jb "$I_LOCKED")" "$I_VB_SPOOFED"
-    printf '"kernel":%s,"kmi":%s,"selinux":%s,"root":%s,"boot_reason":%s,' \
-        "$(js "$I_KERNEL")" "$(js "$I_KMI")" "$(js "$I_SELINUX")" "$(js "$I_ROOT")" "$(js "$I_REASON")"
+    printf '"boot":{"vbstate":%s,"device_state":%s,"locked":%s,"spoofed":%s,"bootloader_word":%s,"root_contradicts":%s},' \
+        "$(js "$I_VBSTATE")" "$(js "$I_DEVSTATE")" "$(jb "$I_LOCKED")" "$I_VB_SPOOFED" "$(js "$I_BL_WORD")" "$I_ROOT_ODD"
+    printf '"kernel":%s,"kmi":%s,"selinux":%s,"root":%s,"root_also":%s,"boot_reason":%s,' \
+        "$(js "$I_KERNEL")" "$(js "$I_KMI")" "$(js "$I_SELINUX")" "$(js "$I_ROOT")" "$(js "$I_ROOT_ALSO")" "$(js "$I_REASON")"
     printf '"battery":{"level":%s,"health":%s,"cycles":%s,"temp_dc":%s},' \
         "$I_BAT_LEVEL" "$I_BAT_HEALTH" "$I_BAT_CYCLES" "$I_BAT_TEMP"
     printf '"memory":{"total_kb":%s,"avail_kb":%s},"storage":%s}\n' \
@@ -195,7 +231,8 @@ facts_text() {
     _vpatch=$(prop ro.vendor.build.security_patch)
     for _kv in "kernel=$I_KERNEL" "patch=$I_PATCH" "vendor_patch=$_vpatch" "model=$I_MODEL" "android=$I_ANDROID" \
         "companion=$FBS_VERSION $FBS_CHANNEL" "root=$I_ROOT" "avb=$I_VBSTATE" "device_state=$I_DEVSTATE" \
-        "spoofed=$I_VB_SPOOFED" "selinux=$I_SELINUX" "kmi=$I_KMI" "conflicts=$((_c + 0))"; do
+        "spoofed=$I_VB_SPOOFED" "selinux=$I_SELINUX" "kmi=$I_KMI" "conflicts=$((_c + 0))" \
+        "root_also=$I_ROOT_ALSO" "bootloader_word=$I_BL_WORD" "root_contradicts=$I_ROOT_ODD"; do
         printf '%s\n' "$_kv" | tr -d '\r\t'
     done
 }
@@ -206,6 +243,9 @@ report_text() {
     _n=0
     if _dir=$(byname_dir); then
         for _l in "$_dir"/*; do [ -e "$_l" ] && _n=$((_n + 1)); done
+        # The links that are whole disks do not count: the same list as fbs parts.
+        _n=$(part_list | wc -l)
+        _n=$((_n + 0))
     fi
     _ab=; [ -n "$I_SLOT" ] && _ab=" · A/B"
     _dyn=; [ "$I_DYNAMIC" = true ] && _dyn=" · dynamic"
@@ -217,10 +257,11 @@ report_text() {
     echo "Android     $I_ANDROID (SDK $I_SDK) · patch $I_PATCH"
     echo "Slot        ${I_SLOT:-none}$_ab$_dyn"
     echo "Boot        AVB ${_vb:-unknown} · ${I_DEVSTATE:-unknown}"
+    [ "$I_ROOT_ODD" = true ] && echo "            the bootloader reports ${I_BL_WORD:-green}, yet root is present"
     echo "Kernel      $I_KERNEL"
     [ -n "$I_KMI" ] && echo "KMI         $I_KMI"
     echo "SELinux     $I_SELINUX"
-    echo "Root        $I_ROOT"
+    echo "Root        $I_ROOT${I_ROOT_ALSO:+ (files of $I_ROOT_ALSO are also there)}"
     echo "Partitions  $_n"
     echo "Last boot   ${I_REASON:-unknown}"
     _c=$(modules_json 2>/dev/null | grep -o '"kind":' | wc -l)

@@ -52,6 +52,7 @@ for SHN in $SHELLS; do
     expect "KMI from the kernel release" jqt "$out" '.kmi == "5.15-android13"'
     expect "AVB state from bootconfig, not the spoofed prop" jqt "$out" '.boot.vbstate == "orange" and .boot.spoofed == true'
     expect "device state from bootconfig" jqt "$out" '.boot.device_state == "unlocked" and .boot.locked == false'
+    expect "unlocked with root: nothing to point out" jqt "$out" '.boot.bootloader_word == "unlocked" and .boot.root_contradicts == false'
     expect "slot, dynamic, treble" jqt "$out" '.slot == "_a" and .dynamic == true and .treble == true and .vndk == "34"'
     expect "MediaTek and KernelSU" jqt "$out" '.soc == "mediatek" and .root == "KernelSU"'
     expect "battery health 4550000/5000000" jqt "$out" '.battery.health == 91 and .battery.cycles == 312 and .battery.temp_dc == 334'
@@ -59,17 +60,37 @@ for SHN in $SHELLS; do
     expect "memory" jqt "$out" '.memory.total_kb == 7864320 and .memory.avail_kb == 2725000'
     expect "SELinux" jqt "$out" '.selinux == "Enforcing"'
     expect "channel is reported" jqt "$out" '.channel == "beta" or .channel == "stable"'
+    expect "no other root manager's files" jqt "$out" '.root_also == ""'
+    # The manager that runs says so itself; the files another one left behind come second.
+    out=$(APATCH=true fbs info)
+    expect "APATCH in the environment wins over KernelSU's files" jqt "$out" '.root == "APatch" and .root_also == "KernelSU"'
+    out=$(KSU=true fbs info)
+    expect "KSU in the environment" jqt "$out" '.root == "KernelSU" and .root_also == ""'
+    : > "$R/use-magisk"
+    mkdir -p "$R/data/adb/magisk"
+    out=$(fbs info)
+    expect "a running Magisk wins over KernelSU's files, both named" jqt "$out" '.root == "Magisk" and .root_also == "KernelSU"'
+    expect "report names both" sh -c 'printf "%s\n" "$1" | grep -q "^Root  *Magisk (files of KernelSU are also there)$"' _ "$(fbs report)"
+    rm -f "$R/use-magisk"
+    out=$(fbs info)
+    expect "files only: both named, the old order" jqt "$out" '.root == "KernelSU" and .root_also == "Magisk"'
+    rmdir "$R/data/adb/magisk"
 
     # ---- report
     out=$(fbs report)
     expect "report names the KMI" sh -c 'printf "%s" "$1" | grep -q "^KMI  *5.15-android13$"' _ "$out"
-    expect "report counts partitions" sh -c 'printf "%s" "$1" | grep -q "^Partitions  *22$"' _ "$out"
+    expect "report counts partitions" sh -c 'printf "%s" "$1" | grep -q "^Partitions  *24$"' _ "$out"
 
     # ---- parts
     out=$(fbs parts)
     expect "parts is JSON" jqt "$out" '.parts | type == "array"'
     expect "by-name dir found under platform/" jqt "$out" '.dir == "/dev/block/platform/bootdevice/by-name"'
-    expect "22 by-name + raw preloader" jqt "$out" '.parts | length == 23'
+    expect "22 by-name + raw preloader" jqt "$out" '.parts | length == 24'
+    expect "whole disks under by-name are not partitions" jqt "$out" \
+        '[.parts[] | select(.name == "mmcblk0" or .name == "mmcblk0boot0" or .dev == "mmcblk0")] | length == 0'
+    expect "an unnamed partition is listed as unsure" jqt "$out" \
+        '([.parts[] | select(.name == "mmcblk0p23")][0] | .sure == false and .cat == "other") and ([.parts[] | select(.sure == false)] | length == 1)'
+    expect "names that would break the lists are left out" jqt "$out" '[.parts[] | select(.name | test("[ \"]"))] | length == 0'
     expect "raw preloader is critical" jqt "$out" '.parts[] | select(.name == "preloader_raw") | .dev == "mmcblk0boot0" and .cat == "critical"'
     expect "super keeps its 9 GiB in sectors" jqt "$out" '.parts[] | select(.name == "super") | .sectors == 18874368 and .cat == "super"'
     expect "userdata is never" jqt "$out" '.parts[] | select(.name == "userdata") | .cat == "never"'
@@ -146,6 +167,46 @@ for SHN in $SHELLS; do
     out=$(fbs backup full)
     expect "full skips userdata only" jql "$out" \
         '[.[] | select(.event == "done") | .name] | (index("userdata") == null and index("super") != null and length == 22)'
+    expect "full leaves out the unnamed partition and the disks" jql "$out" \
+        '[.[] | select(.event == "start") | .name] | (index("mmcblk0p23") == null and index("mmcblk0") == null and index("mmcblk0boot0") == null)'
+    expect "a 9 GiB image is checked against its partition's size" jql "$out" \
+        '.[] | select(.event == "done" and .name == "super") | .bytes == "9663676416"'
+    expect "the backup was synced before it got its name" test -s "$R/sync.log"
+
+    # ---- backup integrity: a short copy or a missing hash is a failure, not an image
+    for sh_n in 0 1 2048 8 2097152 4194303 18874368 234881024 2147483647; do
+        want=$(awk -v n="$sh_n" 'BEGIN { printf "%.0f", n * 512 }')
+        expect "bytes_of $sh_n" test "$($SH -c '. "$1"; bytes_of "$2"; echo "$BYTES"' _ "$ROOT/module/lib/common.sh" "$sh_n")" = "$want"
+    done
+    sleep 1
+    out=$(FAKE_DD_SHORT=nvram fbs backup critical)
+    expect "a short copy fails that partition" jql "$out" \
+        '([.[] | select(.event == "fail")] | length == 1 and .[0].name == "nvram" and (.[0].msg | startswith("size: 512 of 4096"))) and .[-1].saved == 10 and .[-1].failed == 1'
+    dir2=$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')
+    expect "the short image is not kept or listed" sh -c 'test ! -e "$1/nvram.img" && ! grep -q nvram "$1/SHA256SUMS" && ! grep -q "^nvram" "$1/backup-info.txt"' _ "$dir2"
+    rm -rf "$dir2"
+    sleep 1
+    out=$(FAKE_SHA_EMPTY=seccfg.img fbs backup critical)
+    expect "no hash, no image" jql "$out" \
+        '([.[] | select(.event == "fail")] | length == 1 and .[0].name == "seccfg") and .[-1].saved == 10'
+    dir2=$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')
+    expect "no empty line in SHA256SUMS" sh -c 'test ! -e "$1/seccfg.img" && test "$(grep -c "^[0-9a-f]\{64\}  " "$1/SHA256SUMS")" -eq 10 && test "$(wc -l < "$1/SHA256SUMS")" -eq 10' _ "$dir2"
+    rm -rf "$dir2"
+    # A name from the lists that points at a whole device (MediaTek's preloader on UFS does)
+    # is still copied; only an unknown one is kept out.
+    head -c 4096 /dev/urandom > "$R/dev/block/mmcblk0boot1"
+    mkdir -p "$R/sys/class/block/mmcblk0boot1"
+    echo 8 > "$R/sys/class/block/mmcblk0boot1/size"
+    ln -s ../../../mmcblk0boot1 "$R/dev/block/platform/bootdevice/by-name/tee1"
+    out=$(fbs parts)
+    expect "a known name on a whole device is unsure but critical" jqt "$out" '.parts[] | select(.name == "tee1") | .sure == false and .cat == "critical"'
+    sleep 1
+    out=$(fbs backup critical)
+    expect "and is in the critical set" jql "$out" '.[0].count == 12 and ([.[] | select(.event == "done") | .name] | index("tee1") != null)'
+    rm -rf "$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')"
+    rm -f "$R/dev/block/platform/bootdevice/by-name/tee1" "$R/dev/block/mmcblk0boot1"
+    rm -rf "$R/sys/class/block/mmcblk0boot1"
+    expect "nothing unfinished is left" sh -c '! ls -a "$1" | grep -q "^\.partial-"' _ "$WORK/data/Backups"
 
     # ---- backup refusals
     out=$(FAKE_DF_AVAIL=1000 fbs backup critical)
@@ -164,6 +225,7 @@ for SHN in $SHELLS; do
     # ---- backups and verify
     out=$(fbs backups)
     expect "three backups listed" jqt "$out" '.items | length == 3'
+    expect "free space is reported with the list" jqt "$out" '.free_kb == 100000000'
     expect "newest first" jqt "$out" '.items[0].files == 22 and .items[2].files == 11'
     name=${dir##*/}
     out=$(fbs verify "$name")
@@ -171,7 +233,19 @@ for SHN in $SHELLS; do
     printf 'x' >> "$dir/nvram.img"
     out=$(fbs verify "$name")
     expect "verify catches a changed image" jql "$out" \
-        '(.[] | select(.name == "nvram.img") | .state == "bad") and .[-1].bad == 1'
+        '(.[] | select(.event == "file" and .name == "nvram.img") | .state == "bad") and .[-1].bad == 1'
+    expect "verify says how much there is before it starts" jql "$out" \
+        '.[0].event == "plan" and .[0].count == 11 and (.[0].kb | type == "number") and ([.[] | select(.event == "start")] | length == 11)'
+    # A list as Windows writes it (CR LF, no last newline) still checks; an empty one does not pass.
+    cp "$dir/SHA256SUMS" "$WORK/sums.keep"
+    head -c -1 "$dir/nvram.img" > "$WORK/nvram.tmp" && cat "$WORK/nvram.tmp" > "$dir/nvram.img"
+    sed 's/$/\r/' "$WORK/sums.keep" | head -c -1 > "$dir/SHA256SUMS"
+    out=$(fbs verify "$name")
+    expect "verify reads CR LF lines and a last line without a newline" jql "$out" '.[-1] == {"event":"finish","ok":11,"bad":0}'
+    : > "$dir/SHA256SUMS"
+    out=$(fbs verify "$name")
+    expect "an empty list is not a pass" jqt "$out" '.event == "error" and .msg == "empty-sums"'
+    cp "$WORK/sums.keep" "$dir/SHA256SUMS"
     out=$(fbs verify ../etc)
     expect "verify stays inside Backups" jqt "$out" '.event == "error"'
     out=$(fbs verify ".partial-$name")
@@ -190,6 +264,112 @@ for SHN in $SHELLS; do
     expect "deleted folder is gone" test ! -e "$dir"
     out=$(fbs backups)
     expect "two backups left" jqt "$out" '.items | length == 2'
+    # A backup the user renamed: spaces, and no date after the last underscore.
+    mkdir -p "$WORK/data/Backups/before flash_old phone"
+    out=$(fbs backups)
+    expect "a renamed backup keeps its name" jqt "$out" '.items | length == 3 and ([.[].name] | index("before flash_old phone") != null)'
+    out=$(fbs delete "before flash_old phone")
+    expect "a renamed backup can be deleted" jqt "$out" '.ok == true'
+
+    # ---- backup: a set picked by hand
+    sleep 1
+    out=$(fbs backup custom nvram boot_a nvram)
+    expect "custom copies the partitions named, each once" jql "$out" \
+        '.[0].count == 2 and ([.[] | select(.event == "done") | .name] | sort == ["boot_a","nvram"]) and .[-1].saved == 2'
+    cdir=$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')
+    cname=${cdir##*/}
+    expect "custom is named in backup-info" grep -q "^set	custom$" "$cdir/backup-info.txt"
+    expect "custom images match the partitions" cmp "$cdir/boot_a.img" "$R/dev/block/mmcblk0p10"
+    out=$(fbs backup custom nvram userdata)
+    expect "userdata cannot be picked" jqt "$out" '.event == "error" and .msg == "bad-name" and .name == "userdata"'
+    out=$(fbs backup custom mmcblk0p23)
+    expect "a link that may be a whole disk cannot be picked" jqt "$out" '.msg == "bad-name" and .name == "mmcblk0p23"'
+    out=$(fbs backup custom nvram nosuch)
+    expect "an unknown name stops the whole pick" jqt "$out" '.msg == "bad-name" and .name == "nosuch"'
+    rm -f "$R/reboot.log"
+    out=$(fbs backup custom 'nvram;reboot' '$(reboot)')
+    expect "a name is never run as a command" sh -c 'printf "%s\n" "$1" | jq -e ".msg == \"bad-name\"" >/dev/null && test ! -e "$2"' _ "$out" "$R/reboot.log"
+    out=$(fbs backup custom '../../etc')
+    expect "nor used as a path" jqt "$out" '.msg == "bad-name"'
+    out=$(fbs backup custom)
+    expect "custom needs a name" jqt "$out" '.event == "error"'
+    out=$(fbs backups)
+    expect "a refused pick leaves no folder" jqt "$out" '.items | length == 3'
+    expect "lock released after a refusal" test ! -e "$WORK/run/backup.pid"
+
+    # ---- backup: progress while a big partition copies, and a job that is cut off
+    sleep 1
+    out=$(FAKE_DD_SLOW=super FAKE_DD_SECONDS=3 fbs backup custom super)
+    expect "progress while a big partition copies" jql "$out" \
+        '[.[] | select(.event == "progress")] | length >= 1 and length <= 6 and all(.name == "super" and .of == "9663676416" and (.bytes | test("^[0-9]+$")))'
+    expect "progress shows a part, then the whole" jql "$out" \
+        '[.[] | select(.event == "progress") | .bytes] | index("4831838208") != null'
+    expect "the hash step is announced after the copy" jql "$out" \
+        '([.[].event] | index("hash")) > ([.[].event] | index("progress")) and .[-1].saved == 1'
+    rm -rf "$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')"
+    sleep 1
+    out=$(fbs backup custom nvram)
+    expect "a small partition reports no progress" jql "$out" '[.[] | select(.event == "progress")] | length == 0'
+    rm -rf "$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')"
+    rm -f "$R/dd.pid"
+    # shellcheck disable=SC2086
+    FAKE_DD_SLOW=super FAKE_DD_SECONDS=30 FBS_ROOT=$R FBS_DATA=$WORK/data FBS_RUN=$WORK/run PATH="$HERE/shims:$PATH" \
+        $SH "$ROOT/module/bin/fbs" backup custom super > "$WORK/cancel.out" &
+    job=$!
+    sleep 2
+    kill $job
+    wait $job 2>/dev/null
+    expect "the cut-off job had started copying" test -s "$R/dd.pid"
+    expect "a cut-off backup leaves no folder behind" sh -c '! ls -a "$1" | grep -q "^\.partial-"' _ "$WORK/data/Backups"
+    expect "a cut-off backup releases the lock" test ! -e "$WORK/run/backup.pid"
+    expect "and no dd is left running" sh -c '! kill -0 "$(cat "$1")" 2>/dev/null' _ "$R/dd.pid"
+    out=$(fbs backups)
+    expect "still three backups" jqt "$out" '.items | length == 3'
+
+    # ---- archive: one .tar of a backup
+    out=$(fbs archive "$cname")
+    expect "archive: a plan, then the file" jql "$out" \
+        '.[0].event == "plan" and .[0].count == 4 and .[-1].event == "finish" and .[-1].files == 4 and (.[-1].file | endswith(".tar"))'
+    expect "archive holds the images, the sums and the info" sh -c 'test "$(tar -tf "$1" | grep -c "nvram.img$\|boot_a.img$\|SHA256SUMS$\|backup-info.txt$")" -eq 4' _ "$cdir.tar"
+    expect "an unpacked archive checks" sh -c 'mkdir -p "$2" && tar -xf "$1" -C "$2" && cd "$2"/*/ && sha256sum -c --quiet SHA256SUMS' _ "$cdir.tar" "$WORK/un"
+    rm -rf "$WORK/un"
+    out=$(fbs backups)
+    expect "the archive is noted on its backup, not listed as one" jqt "$out" \
+        '(.items | length == 3) and ([.items[] | select(.tar == true)] | length == 1 and .[0].name == "'"$cname"'")'
+    rm -f "$cdir.tar"
+    out=$(FAKE_DF_AVAIL=1000 fbs archive "$cname")
+    expect "archive checks the space first" jqt "$out" '.event == "error" and .msg == "space"'
+    out=$(FAKE_TAR_SHORT=1 fbs archive "$cname")
+    expect "an archive with members missing is refused" jql "$out" '.[-1].event == "error" and .[-1].msg == "count" and .[-1].got == 1 and .[-1].want == 4'
+    expect "and removed" sh -c 'test ! -e "$1.tar" && ! ls -a "$2" | grep -q "partial"' _ "$cdir" "$WORK/data/Backups"
+    out=$(fbs archive ../etc)
+    expect "archive stays inside Backups" jqt "$out" '.event == "error"'
+    out=$(fbs archive no-such-backup)
+    expect "archive reports a missing backup" jqt "$out" '.msg == "missing"'
+
+    # ---- share: only through an address a receiving app can read
+    fbs archive "$cname" > /dev/null
+    rm -f "$R/am.log" "$R/content.log" "$R/use-content"
+    out=$(fbs share "$cdir.tar")
+    expect "no content address: not shared, and the path is given" jqt "$out" '.ok == false and .msg == "no-uri" and (.file | endswith(".tar"))'
+    expect "and the share sheet was not asked for" test ! -e "$R/am.log"
+    : > "$R/use-content"
+    out=$(fbs share "$cdir.tar")
+    expect "share hands over the content address" jqt "$out" '.ok == true and .uri == "content://media/external/file/4711"'
+    expect "with read permission and the type" grep -qx -- '-a android.intent.action.SEND -t application/x-tar --eu android.intent.extra.STREAM content://media/external/file/4711 --grant-read-uri-permission' "$R/am.log"
+    expect "MediaStore was asked about that file" grep -q "_data='$cdir.tar'" "$R/content.log"
+    out=$(fbs share /etc/passwd)
+    expect "share takes only files under the data folder" jqt "$out" '.ok == false'
+    out=$(fbs share "$WORK/data/Backups/../../phone/props")
+    expect "share refuses a path that climbs out" jqt "$out" '.ok == false and .msg == "bad-path"'
+    out=$(fbs share "$WORK/data/Backups/none.tar")
+    expect "share reports a missing file" jqt "$out" '.msg == "missing"'
+    expect "one share in all" test "$(wc -l < "$R/am.log")" -eq 1
+    rm -f "$R/use-content"
+    out=$(fbs delete "$cname")
+    expect "deleting a backup removes its archive too" sh -c 'test ! -e "$1" && test ! -e "$1.tar"' _ "$cdir"
+    out=$(fbs backups)
+    expect "two backups again" jqt "$out" '.items | length == 2'
 
     # ---- reboot
     rm -f "$R/reboot.log"
@@ -202,7 +382,14 @@ for SHN in $SHELLS; do
 
     # ---- modules and their conflicts
     out=$(fbs modules)
-    expect "modules is JSON" jqt "$out" '.modules | length == 9'
+    expect "modules is JSON" jqt "$out" '.modules | length == 10'
+    expect "an odd folder name is listed whole and not scanned" jqt "$out" '.modules[] | select(.id == "odd \"id") | .files == 0'
+    nconf=5
+    if [ -e "$R/has-whiteout" ]; then
+        nconf=6
+        expect "a whiteout against the files other modules put there" jqt "$out" \
+            '[.conflicts[] | select(.kind == "remove")] | length == 1 and .[0].path == "/system/etc/hosts" and .[0].by == "debloat" and .[0].modules == ["hosts_a","hosts_b"]'
+    fi
     expect "a disabled module is listed but not scanned" jqt "$out" '.modules[] | select(.id == "off") | .enabled == false and .files == 0'
     expect "skip_mount: no files, props still count" jqt "$out" '.modules[] | select(.id == "nomount") | .mount == false and .files == 0 and .props == 1'
     expect "WebUI, Action and boot scripts" jqt "$out" '.modules[] | select(.id == "ui") | .webui and .action and .scripts == ["service.sh"]'
@@ -214,20 +401,37 @@ for SHN in $SHELLS; do
     expect "a replaced folder hides another module's files" jqt "$out" \
         '[.conflicts[] | select(.kind == "replace")] | length == 1 and .[0].path == "/system/app/Foo" and .[0].by == "debloat" and .[0].modules == ["addon"]'
     expect "same property, different values" jqt "$out" \
-        '[.conflicts[] | select(.kind == "prop")] | length == 1 and .[0].key == "ro.demo.x" and (.[0].values | length) == 3'
+        '[.conflicts[] | select(.kind == "prop" and .key == "ro.demo.x")] | length == 1 and (.[0].values | length) == 3'
+    expect "spaces around a property's name do not hide it" jqt "$out" \
+        '[.conflicts[] | select(.kind == "prop" and .key == "ro.trim.me")] | length == 1 and ([.[0].values[].value] | sort == ["1","2"])'
     expect "disabled and unmounted modules are not file conflicts" jqt "$out" \
         '[.conflicts[] | select(.kind == "file") | .modules[]] | (index("off") == null and index("nomount") == null)'
-    expect "four conflicts in all" jqt "$out" '.conflicts | length == 4'
+    expect "four conflicts in all" jqt "$out" ".conflicts | length == $nconf"
+    expect "the system/vendor link KernelSU leaves is not a shared file" jqt "$out" \
+        '([.conflicts[] | select(.kind == "file") | .paths[]] | index("/system/vendor") == null) and ([.modules[] | select(.id == "addon")][0].files == 2)'
+    expect "module.prop without a last newline" jqt "$out" '.modules[] | select(.id == "ui") | .author == "tester"'
     expect "scan files cleaned up" test ! -d "$WORK/run/scan"
+    expect "the per-process scan folder too" sh -c '! ls "$1" | grep -q "^scan"' _ "$WORK/run"
+    # A scan that was killed left its folder: the next one removes it, and two at once do not mix.
+    sh -c : &
+    dead=$!
+    wait $dead
+    mkdir -p "$WORK/run/scan.$dead" "$WORK/run/scan"
+    fbs modules > "$WORK/m1.json" &
+    m1=$!
+    out=$(fbs modules)
+    wait $m1
+    expect "two scans at once give the same answer" test "$out" = "$(cat "$WORK/m1.json")"
+    expect "a dead scan's folder is removed" sh -c '! ls "$1" | grep -q "^scan"' _ "$WORK/run"
     out=$(fbs report)
-    expect "report counts conflicts" sh -c 'printf "%s" "$1" | grep -q "^Conflicts  *4 between modules$"' _ "$out"
+    expect "report counts conflicts" sh -c 'printf "%s" "$1" | grep -q "^Conflicts  *$2 between modules$"' _ "$out" "$nconf"
 
     # ---- facts for the Windows app
     out=$(fbs facts)
     expect "facts: kernel first" sh -c 'printf "%s\n" "$1" | head -n 1 | grep -qx "kernel=5.15.148-android13-8-00017-gabc123"' _ "$out"
     expect "facts: companion version and channel" sh -c 'printf "%s\n" "$1" | grep -qx "companion=[0-9.]* \(beta\|stable\)"' _ "$out"
     expect "facts: root, AVB from the bootloader, spoofing" sh -c 'printf "%s\n" "$1" | grep -qx "root=KernelSU" && printf "%s\n" "$1" | grep -qx "avb=orange" && printf "%s\n" "$1" | grep -qx "spoofed=true"' _ "$out"
-    expect "facts: conflicts counted" sh -c 'printf "%s\n" "$1" | grep -qx "conflicts=4"' _ "$out"
+    expect "facts: conflicts counted" sh -c 'printf "%s\n" "$1" | grep -qx "conflicts=$2"' _ "$out" "$nconf"
     expect "facts: every line is key=value" sh -c '! printf "%s\n" "$1" | grep -qv "^[a-z_]*="' _ "$out"
 
     # ---- what Fastboot Studio's Phone page reads (PhoneReport.cs): it runs "fbs info", a line
@@ -272,6 +476,9 @@ for SHN in $SHELLS; do
     expect "MAC masked" sh -c '! grep -rq "3c:84:6a:12:9e:01" "$1"' _ "$WORK/x"
     expect "device.json still JSON after masking" sh -c 'jq -e .model "$1"/*/device.json' _ "$WORK/x"
     rm -rf "$WORK/x"
+    sleep 1
+    out=$(FAKE_TAR_NOGZ=1 fbs bundle)
+    expect "bundle is one file even without gzip" sh -c 'f=$(printf "%s" "$1" | jq -r .file); case $f in *.tar) test -f "$f" && test ! -d "${f%.tar}" ;; *) exit 1 ;; esac' _ "$out"
 
     # ---- older bootloaders: only verifiedbootstate on the command line, properties set to locked
     mv "$R/proc/bootconfig" "$R/bootconfig.keep"
@@ -291,6 +498,20 @@ for SHN in $SHELLS; do
     out=$(fbs info)
     expect "without root or bootloader words, the properties decide" jqt "$out" '.boot.device_state == "locked" and .boot.locked == true and .boot.spoofed == false'
     mv "$R/ksud.keep" "$R/data/adb/ksud"
+    # relocked with the owner's AVB key: the bootloader says locked and yellow, and root is there
+    printf 'androidboot.verifiedbootstate = "yellow"\nandroidboot.vbmeta.device_state = "locked"\n' > "$R/proc/bootconfig"
+    out=$(fbs info)
+    expect "root does not overrule a bootloader that says locked" jqt "$out" '.boot.device_state == "locked" and .boot.locked == true and .boot.vbstate == "yellow" and .root == "KernelSU"'
+    expect "locked beside root is pointed out" jqt "$out" '.boot.bootloader_word == "locked" and .boot.root_contradicts == true'
+    # locked and green with root do not go together, but the bootloader's word is still kept
+    printf 'androidboot.verifiedbootstate = "green"\nandroidboot.vbmeta.device_state = "locked"\n' > "$R/proc/bootconfig"
+    out=$(fbs info)
+    expect "locked and green with root stays locked, and is pointed out" jqt "$out" \
+        '.boot.device_state == "locked" and .boot.locked == true and .boot.vbstate == "green" and .boot.root_contradicts == true'
+    expect "report says so" sh -c 'printf "%s\n" "$1" | grep -q "the bootloader reports locked, yet root is present"' _ "$(fbs report)"
+    out=$(fbs facts)
+    expect "facts: the new keys come after the old ones" sh -c 'printf "%s\n" "$1" | grep -qx "root_contradicts=true" && printf "%s\n" "$1" | grep -qx "bootloader_word=locked" && printf "%s\n" "$1" | grep -qx "device_state=locked" && test "$(printf "%s\n" "$1" | sed -n 13p | cut -d= -f1)" = conflicts' _ "$out"
+    rm -f "$R/proc/bootconfig"
     mv "$R/bootconfig.keep" "$R/proc/bootconfig"
     mv "$R/cmdline.keep" "$R/proc/cmdline"
     mv "$R/props.keep" "$R/props"
@@ -302,6 +523,9 @@ for SHN in $SHELLS; do
     # ---- cli
     expect "version" test "$(fbs version)" = "$(sed -n 's/^version=v//p' "$ROOT/module/module.prop")"
     expect "unknown command fails" refuses fbs frobnicate
+    expect "runs from its own folder" test "$(cd "$ROOT/module/bin" && $SH fbs version)" = "$(fbs version)"
+    out=$(fbs last lots 2>&1)
+    expect "last: a count that is not a number falls back" sh -c 'printf "%s\n" "$1" | grep -q "Restarting system" && ! printf "%s\n" "$1" | grep -qi "tail"' _ "$out"
 done
 
 echo "$((total - fails)) / $total passed"

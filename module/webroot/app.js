@@ -51,7 +51,9 @@ const Bridge = (() => {
       child.on('error', e => { delete window[cb]; reject(e); });
       window[cb] = child;
       try {
-        ksu.spawn('sh', JSON.stringify([MOD + '/bin/fbs', ...args]), '{}', cb);
+        // The bridge joins the arguments with spaces into one shell line, so each is quoted
+        // here, as in exec: a backup folder's name can hold a space or shell characters.
+        ksu.spawn('sh', JSON.stringify([MOD + '/bin/fbs', ...args].map(quote)), '{}', cb);
       } catch (e) {
         delete window[cb];
         reject(e);
@@ -73,6 +75,9 @@ const fbsJson = async (...args) => JSON.parse(await fbs(...args));
 
 // Left-to-right isolate: keeps "340 MiB" or "boot_a, dtbo_a" in order inside Arabic text.
 const iso = s => '\u2066' + s + '\u2069';
+// First-strong isolate, for a name that may be Arabic or Latin (a module's name): it keeps its
+// own direction and does not reorder the sentence around it.
+const fsi = s => '\u2068' + s + '\u2069';
 const MiB = 1048576, GiB = 1073741824;
 function size(bytes) {
   if (bytes == null || isNaN(bytes)) return '–';
@@ -124,20 +129,25 @@ function sheet(title, bodyHtml, buttons) {
   });
   const el = $('#sheet');
   el.getAnimations({ subtree: true }).forEach(a => a.cancel());
+  if (el.hidden) sheetOpener = document.activeElement;
   sheetOpen++;
   el.hidden = false;
   FX.sheetIn(el);
   row.lastElementChild?.focus();
 }
-// The sheet slides away; a sheet opened meanwhile stays open.
-let sheetOpen = 0;
+// The sheet slides away; a sheet opened meanwhile stays open. Closing gives the focus back to
+// what opened the sheet, so a keyboard or a screen reader carries on from there.
+let sheetOpen = 0, sheetOpener = null;
 function closeSheet() {
   const el = $('#sheet');
   if (el.hidden) return;
   const mine = sheetOpen;
   FX.sheetOut(el, () => { if (mine === sheetOpen) el.hidden = true; });
+  if (sheetOpener && sheetOpener.isConnected) sheetOpener.focus();
+  sheetOpener = null;
 }
 $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeSheet(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 
 /* ---------------------------------------------------------------- state and tabs */
 
@@ -171,6 +181,7 @@ function kv(el, rows) {
 function renderDevice() {
   const i = S.info;
   const name = i.model && i.brand && !i.model.toLowerCase().startsWith(i.brand.toLowerCase()) ? `${i.brand} ${i.model}` : i.model || i.brand;
+  // "slot" stays as it is in both languages: this line is the phone's own Latin names.
   $('#whoLine').textContent = [name, i.platform, i.slot ? 'slot ' + i.slot : ''].filter(Boolean).join(' · ');
   const root = $('#rootChip');
   root.textContent = i.root;
@@ -186,11 +197,19 @@ function renderDevice() {
   kv($('#bootKv'), [
     [T('boot.bootloader'), unlocked === null ? '?' : unlocked ? T('boot.unlocked') : T('boot.locked')],
     ['SELinux', i.selinux],
+    i.root && i.root !== 'unknown' && [T('boot.root'), i.root + (i.root_also ? ' · ' + T('boot.rootAlso', i.root_also) : '')],
     [T('boot.slot'), i.slot || T('boot.none')],
-    [T('boot.layout'), [i.slot ? 'A/B' : 'A-only', i.dynamic ? 'dynamic' : 'static'].join(' · ')],
+    // A/B and A-only are the names everyone uses for the two layouts, in any language.
+    [T('boot.layout'), [i.slot ? 'A/B' : 'A-only', T(i.dynamic ? 'boot.dynamic' : 'boot.static')].join(' · ')],
     [T('boot.treble'), i.treble ? [T('yes'), i.vndk && 'VNDK ' + i.vndk, i.arch].filter(Boolean).join(' · ') : T('no')],
   ]);
   $('#spoofNote').hidden = !i.boot.spoofed;
+  // The bootloader's word is shown as it is; when it does not fit with root, a line says so.
+  const odd = $('#oddNote');
+  odd.hidden = !i.boot.root_contradicts;
+  if (i.boot.root_contradicts) {
+    odd.textContent = T('boot.odd', T(i.boot.bootloader_word === 'locked' ? 'boot.locked' : 'boot.green'));
+  }
 
   $('#kmiChip').hidden = !i.kmi;
   kv($('#kernelKv'), [
@@ -205,7 +224,7 @@ function renderDevice() {
   const b = i.battery;
   if (b.health != null) {
     const cls = b.health >= 80 ? 'good' : b.health >= 60 ? 'warn' : 'bad';
-    stats.push(dial(T('stat.battery'), b.health, T('dial.health'), T('stat.cycles', b.cycles ?? '–', celsius(b.temp_dc, 10)), cls));
+    stats.push(dial(T('stat.battery'), b.health, T('dial.health'), T('stat.cycles', b.cycles ?? '–', iso(celsius(b.temp_dc, 10))), cls));
   } else if (b.level != null) {
     stats.push(dial(T('stat.battery'), b.level, T('dial.charge'), T('stat.level', b.level), ''));
   }
@@ -216,7 +235,7 @@ function renderDevice() {
     if (life) {
       const used = life >= 11 ? T('stat.exceeded') : `${(life - 1) * 10}–${life * 10}%`;
       const cls = life >= 9 || eol >= 3 ? 'bad' : life >= 6 || eol === 2 ? 'warn' : '';
-      const note = (eol ? T('stat.eol.' + Math.min(eol, 3)) + ' · ' : '') + 'life ' + (st.life_a || '?');
+      const note = (eol ? T('stat.eol.' + Math.min(eol, 3)) + ' · ' : '') + T('stat.life', iso(st.life_a || '?'));
       stats.push(stat(T('stat.storage', st.type === 'emmc' ? 'eMMC' : 'UFS'), used, note, Math.min(life, 10) * 10, cls));
     }
   }
@@ -256,6 +275,28 @@ function stat(label, value, note, pct, cls) {
     `<span class="n">${esc(note)}</span><div class="meter"><i style="width:${Math.max(0, Math.min(100, pct)).toFixed(0)}%"></i></div></div>`;
 }
 
+// The device as a few lines of text, for a message or a bug report. English on purpose (it is
+// read by whoever helps), and no serial number: fbs info does not carry one.
+function factsText() {
+  const i = S.info;
+  const state = i.boot.device_state || (typeof i.boot.locked === 'boolean' ? (i.boot.locked ? 'locked' : 'unlocked') : '?');
+  return [
+    `Fastboot Studio Companion v${i.fbs}`,
+    `Device: ${[i.brand, i.model].filter(Boolean).join(' ')} (${i.device || '?'})`,
+    `Android: ${i.android || '?'} (SDK ${i.sdk || '?'}) · patch ${i.patch || '?'}`,
+    `Build: ${i.build || '?'}`,
+    `Chip: ${[i.platform, i.soc, i.arch].filter(Boolean).join(' · ')}`,
+    `Kernel: ${i.kernel || '?'}`,
+    i.kmi && `KMI: ${i.kmi}`,
+    `Slot: ${i.slot || 'none'} · ${i.slot ? 'A/B' : 'A-only'} · ${i.dynamic ? 'dynamic' : 'static'}`,
+    `Bootloader: ${state} · AVB ${i.boot.vbstate || '?'}${i.boot.spoofed ? ' (properties say otherwise)' : ''}`,
+    `SELinux: ${i.selinux || '?'}`,
+    `Root: ${i.root || '?'}${i.root_also ? ' (files of ' + i.root_also + ' are also there)' : ''}`,
+    i.boot.root_contradicts && `Note: the bootloader reports ${i.boot.bootloader_word || 'green'}, yet root is present`,
+  ].filter(Boolean).join('\n');
+}
+$('#factsCopy').onclick = () => { if (S.info) copy(factsText()); };
+
 /* The black box: the previous boot's kernel log from pstore. */
 const PANIC = /Kernel panic|Internal error: Oops|\bOops\b|BUG: |Unable to handle kernel|hard LOCKUP|watchdog bite|Fatal exception|SError/i;
 
@@ -290,10 +331,12 @@ async function loadBlackBox() {
 /* Live clocks, temperature and memory, once a second while the Device tab is open. */
 const Cpu = {
   timer: null,
-  kick() { if (!this.timer) this.tick(); },
+  busy: false,
+  kick() { if (!this.timer && !this.busy) this.tick(); },
   async tick() {
     this.timer = null;
     if (S.view !== 'device' || document.hidden) return;
+    this.busy = true;
     try {
       const c = await fbsJson('cpu');
       const cores = $('#cores');
@@ -306,14 +349,16 @@ const Cpu = {
       c.cores.forEach((x, n) => {
         const bar = cores.children[n].firstElementChild;
         bar.style.height = x.cur ? Math.max(4, (x.cur / top) * 100).toFixed(0) + '%' : '0';
-        cores.children[n].title = x.cur ? Math.round(x.cur / 1000) + ' MHz' : 'offline';
+        cores.children[n].title = x.cur ? Math.round(x.cur / 1000) + ' MHz' : T('cpu.offline');
       });
       $('#cpuTemp').textContent = c.cpu_temp == null ? '–' : celsius(c.cpu_temp, c.cpu_temp > 1000 ? 1000 : 1);
+      // RAM and swap are left as they are: the names of the two things, not words.
       if (c.mem_total_kb) {
         $('#memLine').textContent = `RAM ${size((c.mem_total_kb - c.mem_avail_kb) * 1024)} / ${size(c.mem_total_kb * 1024)}`;
       }
       $('#swapLine').textContent = c.swap_used_kb ? `swap ${size(c.swap_used_kb * 1024)}` : '';
     } catch { /* one missed second is fine */ }
+    this.busy = false;
     this.timer = setTimeout(() => this.tick(), 1000);
   },
 };
@@ -335,11 +380,13 @@ function renderParts() {
     (Parts.f === 'all' || x.cat === Parts.f || (Parts.f === 'other' && !['critical', 'boot'].includes(x.cat))) &&
     (!q || x.name.toLowerCase().includes(q)));
   rows.innerHTML = list.map(x => {
-    const tag = { critical: ['warn', T('cat.critical')], boot: ['info', T('cat.boot')], super: ['', 'super'], never: ['danger', T('cat.never')] }[x.cat];
+    const tag = { critical: ['warn', T('cat.critical')], boot: ['info', T('cat.boot')], super: ['', 'super'], never: ['danger', T('cat.never')] }[x.cat] ||
+      // Maybe a whole disk, not a partition: listed, and left out of the backup sets.
+      (x.sure === false ? ['mute', T('cat.unsure')] : null);
     return `<tr><td><div class="pn">${esc(x.name)}</div><div class="pd">${esc(x.dev)}</div></td>` +
       `<td class="pt">${tag ? `<span class="chip ${tag[0]}">${esc(tag[1])}</span>` : ''}</td><td class="ps">${size(sectors(x.sectors))}</td></tr>`;
   }).join('');
-  $('#partCount').textContent = T('parts.count', list.length, p.parts.length, p.dir);
+  $('#partCount').textContent = T('parts.count', list.length, p.parts.length, iso(p.dir));
 }
 
 $('#partQ').addEventListener('input', e => { Parts.q = e.target.value.trim(); renderParts(); });
@@ -418,7 +465,8 @@ const Log = {
   },
   html(l) {
     if (l.gap) return `<p class="gap">··· ${esc(T('log.gap'))} ···</p>`;
-    return `<p class="${l.c}">${esc(l.text)}</p>`;
+    // A SELinux line opens a sheet, so it is a button for the keyboard and a screen reader too.
+    return l.c === 's' ? `<p class="s" role="button" tabindex="0">${esc(l.text)}</p>` : `<p class="${l.c}">${esc(l.text)}</p>`;
   },
   render() {
     const box = $('#logBox');
@@ -441,15 +489,17 @@ const Log = {
       else args = ['log', 'app', last && last.t ? last.t : '300'];
       const batch = (await fbs(...args)).split('\n').filter(Boolean);
       let start = 0;
+      let gap = false;
       if (last) {
         const i = batch.lastIndexOf(last.text);
         if (i >= 0) start = i + 1;
-        else if (batch.length) arr.push({ gap: true });
+        else if (batch.length) gap = true;
       }
       const fresh = batch.slice(start).map(text => ({
         text, c: classify(src, text), t: src === 'app' && /^\d\d-\d\d \d\d:/.test(text) ? text.slice(0, 18) : null,
       }));
       if (fresh.length && src === this.src) {
+        if (gap) fresh.unshift({ gap: true });
         arr.push(...fresh);
         if (arr.length > this.MAX) arr.splice(0, arr.length - this.MAX);
         this.append(fresh);
@@ -525,6 +575,9 @@ $('#logBox').addEventListener('click', e => {
     `<p class="note warn">${esc(T('avc.warn'))}</p>`,
     [{ label: T('copy'), onClick: () => copy(ruleOf(a)) }, { label: T('close'), kind: '' }]);
 });
+$('#logBox').addEventListener('keydown', e => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('p.s')) { e.preventDefault(); e.target.click(); }
+});
 $('#rulesBtn').onclick = () => {
   const rules = Log.rules();
   const text = rules.map(ruleOf).join('\n');
@@ -541,6 +594,9 @@ function backupSet(set) {
   const slot = S.info?.slot || '';
   return p.filter(x => {
     if (x.cat === 'never' || x.sectors == null) return false;
+    // Maybe a whole disk (see part_list): copied only under a name fbs knows.
+    if (x.sure === false && x.cat !== 'critical' && x.cat !== 'boot') return false;
+    if (set === 'custom') return Custom.picked.has(x.name);
     if (set === 'critical') return x.cat === 'critical';
     if (set === 'boot') return x.cat === 'boot' && (!slot || !/_[ab]$/.test(x.name) || x.name.endsWith(slot));
     return true;
@@ -551,32 +607,151 @@ function renderSets() {
   const names = l => iso(l.slice(0, 5).map(x => x.name).join(', ') + (l.length > 5 ? '…' : ''));
   const sum = l => T('set.sum', l.length, size(l.reduce((a, x) => a + sectors(x.sectors), 0)));
   const c = backupSet('critical'), b = backupSet('boot'), f = backupSet('full');
-  $('#setCritical').textContent = `${T('set.desc.critical', names(c))} · ${sum(c)}`;
-  $('#setBoot').textContent = `${T('set.desc.boot', names(b), iso(S.info?.slot || ''))} · ${sum(b)}`;
-  $('#setFull').textContent = `${T('set.desc.full')} · ${sum(f)}`;
+  // The count and size go on a line of their own: after a wrapped list of Latin names, an
+  // Arabic line put the number at the far end of the names.
+  const put = (id, desc, l) => {
+    const el = $(id), s = document.createElement('span');
+    el.textContent = desc;
+    s.className = 'sum';
+    s.textContent = sum(l);
+    el.append(s);
+  };
+  put('#setCritical', T('set.desc.critical', names(c)), c);
+  put('#setBoot', T('set.desc.boot', names(b), iso(S.info?.slot || '')), b);
+  put('#setFull', T('set.desc.full'), f);
+  renderCustom();
+  renderFree();
 }
 
+/* A set picked by hand. The rules are fbs's own (backup_run): userdata is never copied, and a
+   link that may be a whole disk only under a name fbs knows; such rows are shown, with the
+   reason, and cannot be ticked. The pick is kept between visits. */
+const Custom = { picked: new Set(), q: '' };
+try { JSON.parse(localStorage.getItem('fbs.custom') || '[]').forEach(n => Custom.picked.add(String(n))); } catch { /* an empty pick */ }
+const BIG_PICK = 4 * GiB;
+const pickable = x => x.cat !== 'never' && x.sectors != null && !(x.sure === false && x.cat !== 'critical' && x.cat !== 'boot');
+const groupOf = x => (x.cat === 'critical' || x.cat === 'boot' ? x.cat : x.cat === 'super' ? 'super' : 'other');
+function saveCustom() {
+  try { localStorage.setItem('fbs.custom', JSON.stringify([...Custom.picked])); } catch { /* per-session only */ }
+}
+function renderCustom() {
+  const all = S.parts?.parts || [];
+  // A partition that is gone, or may no longer be picked, leaves the pick.
+  const ok = new Set(all.filter(pickable).map(x => x.name));
+  if (all.length) [...Custom.picked].forEach(n => { if (!ok.has(n)) Custom.picked.delete(n); });
+  const chosen = backupSet('custom');
+  const bytes = chosen.reduce((a, x) => a + sectors(x.sectors), 0);
+  // Nothing picked is 0, not the "1 KiB" the smallest size is rounded up to.
+  const total = bytes ? size(bytes) : iso('0 MiB');
+  const sum = document.createElement('span');
+  $('#setCustom').textContent = T('set.desc.custom');
+  sum.className = 'sum';
+  sum.textContent = T('custom.sum', chosen.length, total);
+  $('#setCustom').append(sum);
+  $('#customCard').hidden = $('input[name="set"]:checked').value !== 'custom';
+  $('#customSum').textContent = T('custom.sum', chosen.length, total);
+  const big = $('#customBig');
+  big.hidden = bytes < BIG_PICK;
+  if (!big.hidden) big.textContent = T('custom.big', size(bytes));
+  $$('#customG .fbtn').forEach(b => {
+    const g = all.filter(x => pickable(x) && groupOf(x) === b.dataset.g);
+    b.disabled = !g.length;
+    b.setAttribute('aria-pressed', String(g.length > 0 && g.every(x => Custom.picked.has(x.name))));
+  });
+  const q = Custom.q.toLowerCase();
+  const list = all.filter(x => !q || x.name.toLowerCase().includes(q));
+  $('#customRows').innerHTML = list.length ? list.map(x => {
+    const can = pickable(x);
+    const why = can ? '' : x.cat === 'never' ? T('custom.never') : x.sectors == null ? '–' : T('cat.unsure');
+    const tag = { critical: ['warn', T('cat.critical')], boot: ['info', T('cat.boot')], super: ['', 'super'], never: ['danger', T('cat.never')] }[x.cat];
+    return `<label class="crow${can ? '' : ' off'}"><input type="checkbox" value="${esc(x.name)}"${Custom.picked.has(x.name) ? ' checked' : ''}${can ? '' : ' disabled'}>` +
+      `<span class="cn"><span class="pn">${esc(x.name)}</span>${why ? `<small>${esc(why)}</small>` : ''}</span>` +
+      `${tag ? `<span class="chip ${tag[0]}">${esc(tag[1])}</span>` : ''}<span class="ps">${size(sectors(x.sectors))}</span></label>`;
+  }).join('') : `<p class="note">${esc(T('log.empty'))}</p>`;
+}
+$('#customRows').addEventListener('change', e => {
+  const box = e.target;
+  if (!box.matches('input[type="checkbox"]')) return;
+  if (box.checked) Custom.picked.add(box.value); else Custom.picked.delete(box.value);
+  saveCustom();
+  renderCustom();
+  renderFree();
+});
+$('#customQ').addEventListener('input', e => { Custom.q = e.target.value.trim(); renderCustom(); });
+// One tap takes or drops a whole kind. super is not in a kind: it is picked on its own, being
+// several GiB.
+$$('#customG .fbtn').forEach(b => b.addEventListener('click', () => {
+  const g = (S.parts?.parts || []).filter(x => pickable(x) && groupOf(x) === b.dataset.g);
+  const allIn = g.every(x => Custom.picked.has(x.name));
+  g.forEach(x => { if (allIn) Custom.picked.delete(x.name); else Custom.picked.add(x.name); });
+  saveCustom();
+  renderCustom();
+  renderFree();
+}));
+$$('input[name="set"]').forEach(r => r.addEventListener('change', renderCustom));
+
+/* Speed and time left for a long job, made so they do not jump: the speed moves slowly
+   towards each new sample, and the time is said in round steps. */
+function Rate(totalKb) {
+  let last = null, speed = 0;
+  return {
+    feed(doneKb) {
+      const now = Date.now();
+      if (!last) { last = { t: now, kb: doneKb }; return; }
+      if (now - last.t < 800) return;
+      const s = (doneKb - last.kb) / ((now - last.t) / 1000);
+      if (s >= 0) speed = speed ? speed * 0.7 + s * 0.3 : s;
+      last = { t: now, kb: doneKb };
+    },
+    text(doneKb) {
+      if (!speed) return '';
+      const left = Math.max(0, totalKb - doneKb) / speed;
+      const eta = left < 10 ? T('eta.soon') : left < 90 ? T('eta.sec', Math.ceil(left / 10) * 10) : T('eta.min', Math.ceil(left / 60));
+      // "/s" goes inside the isolate with its number, or an Arabic line puts it before it.
+      return `${size(speed * 1024).replace('\u2069', '/s\u2069')} · ${eta}`;
+    },
+  };
+}
+
+// Free space next to the button, and a warning before the tap when the chosen set does not
+// fit. fbs keeps 256 MiB spare and refuses by itself; this only says so earlier.
+const Backups = { items: null, root: '', free: null };
+function renderFree() {
+  const el = $('#backupFree');
+  if (Backups.free == null) { el.textContent = ''; return; }
+  const set = $('input[name="set"]:checked').value;
+  const needKb = backupSet(set).reduce((a, x) => a + Math.floor(x.sectors / 2), 0);
+  const low = S.parts && needKb + 262144 > Backups.free;
+  el.textContent = low ? T('err.space', size(needKb * 1024), size(Backups.free * 1024)) : T('backup.free', size(Backups.free * 1024));
+  el.className = 'note' + (low ? ' warn' : '');
+}
+$$('input[name="set"]').forEach(r => r.addEventListener('change', renderFree));
+
 function backupError(ev) {
+  if (ev.msg === 'bad-name') return T('err.bad-name', iso(ev.name || '?'));
   if (ev.msg === 'space') return T('err.space', size(ev.need_kb * 1024), size(ev.free_kb * 1024));
-  if (ev.msg === 'storage') return T('err.storage', '/sdcard/FastbootStudio');
+  if (ev.msg === 'storage') return T('err.storage', iso('/sdcard/FastbootStudio'));
   const key = 'err.' + ev.msg;
-  return T(key) === key ? T('err.generic', ev.msg) : T(key);
+  return T(key) === key ? T('err.generic', iso(ev.msg)) : T(key);
 }
 
 let backupRunning = false;
 $('#backupGo').onclick = () => {
   if (backupRunning) return;
   const set = $('input[name="set"]:checked').value;
-  if (set === 'full') {
-    const f = backupSet('full');
-    sheet(T('backup.confirm'), `<p class="note">${esc(T('backup.confirmBody', f.length, size(f.reduce((a, x) => a + sectors(x.sectors), 0)), '/sdcard/FastbootStudio/Backups'))}</p>`,
-      [{ label: T('cancel') }, { label: T('backup.start'), kind: '', onClick: () => { closeSheet(); runBackup(set); } }]);
+  const l = backupSet(set);
+  const bytes = l.reduce((a, x) => a + sectors(x.sectors), 0);
+  const names = set === 'custom' ? l.map(x => x.name) : [];
+  if (set === 'custom' && !l.length) return toast(T('custom.none'));
+  if (set === 'full' || (set === 'custom' && bytes >= BIG_PICK)) {
+    sheet(T(set === 'full' ? 'backup.confirm' : 'set.custom'), `<p class="note">${esc(T('backup.confirmBody', l.length, size(bytes), iso('/sdcard/FastbootStudio/Backups')))}</p>`,
+      [{ label: T('cancel') }, { label: T('backup.start'), kind: '', onClick: () => { closeSheet(); runBackup(set, names); } }]);
   } else {
-    runBackup(set);
+    runBackup(set, names);
   }
 };
 
-async function runBackup(set) {
+async function runBackup(set, names = []) {
   backupRunning = true;
   const go = $('#backupGo');
   go.disabled = true;
@@ -586,10 +761,20 @@ async function runBackup(set) {
   $('#progGhost').innerHTML = ghost('load', T('backup.running'));
   $('#progCard').hidden = false;
   $('#progBar').style.width = '0';
-  let plan = null, doneKb = 0, saved = 0;
-  const row = name => rows.querySelector(`[data-n="${CSS.escape(name)}"] .st`);
+  $('#progEta').textContent = '';
+  let plan = null, doneKb = 0, saved = 0, folder = '', rate = null;
+  const rowOf = name => rows.querySelector(`[data-n="${CSS.escape(name)}"]`);
+  const row = name => rowOf(name)?.querySelector('.st');
+  // The big bar goes by bytes, not by how many partitions are done: super alone is most of a
+  // full backup.
+  const overall = curKb => {
+    if (!plan || !plan.kb) return;
+    $('#progBar').style.width = Math.min(100, ((doneKb + curKb) / plan.kb) * 100).toFixed(1) + '%';
+    rate.feed(doneKb + curKb);
+    $('#progEta').textContent = rate.text(doneKb + curKb);
+  };
   try {
-    await Bridge.spawn(['backup', set], line => {
+    await Bridge.spawn(['backup', set, ...names], line => {
       let ev;
       try { ev = JSON.parse(line); } catch { return; }
       if (ev.event === 'error') {
@@ -597,27 +782,51 @@ async function runBackup(set) {
         $('#progCard').hidden = true;
       } else if (ev.event === 'plan') {
         plan = ev;
+        rate = Rate(ev.kb);
+        rate.feed(0);
         $('#progTitle').textContent = ev.folder;
         $('#progCount').textContent = `0 / ${ev.count}`;
       } else if (ev.event === 'start') {
-        rows.insertAdjacentHTML('afterbegin', `<div class="prow" data-n="${esc(ev.name)}"><span class="pn">${esc(ev.name)}.img</span><span class="st">${size(ev.kb * 1024)}…</span></div>`);
+        rows.insertAdjacentHTML('afterbegin', `<div class="prow run" data-n="${esc(ev.name)}"><span class="pn">${esc(ev.name)}.img</span><span class="st">${size(ev.kb * 1024)}…</span><div class="meter"><i></i></div></div>`);
         ev.kb && (row(ev.name).dataset.kb = ev.kb);
+      } else if (ev.event === 'progress') {
+        const r = rowOf(ev.name);
+        if (r) {
+          const b = Number(ev.bytes), of = Number(ev.of) || 0;
+          r.dataset.p = '1';
+          r.querySelector('.meter i').style.width = (of ? Math.min(100, (b / of) * 100) : 0).toFixed(1) + '%';
+          r.querySelector('.st').textContent = `${size(b)} / ${size(of)}`;
+          overall(b / 1024);
+        }
+      } else if (ev.event === 'hash') {
+        // The copy is whole; reading it back for its SHA-256 is the slow part that is left.
+        const r = rowOf(ev.name);
+        if (r) {
+          r.classList.add('hash');
+          r.querySelector('.meter i').style.width = '100%';
+          r.querySelector('.st').textContent = T('backup.hashing');
+          r.querySelector('.st').classList.add('txt');
+          overall(Number(r.querySelector('.st').dataset.kb || 0));
+        }
       } else if (ev.event === 'done' || ev.event === 'fail') {
         const st = row(ev.name);
         if (st) {
+          rowOf(ev.name).classList.remove('run', 'hash');
           doneKb += Number(st.dataset.kb || 0);
           st.textContent = ev.event === 'done' ? '✓ ' + size(Number(ev.bytes)) : '✗';
           st.className = 'st ' + (ev.event === 'done' ? 'ok' : 'bad');
-          if (ev.event === 'fail') st.title = ev.msg;
+          if (ev.event === 'fail') { st.title = ev.msg; st.setAttribute('aria-label', '✗ ' + ev.msg); }
         }
         if (ev.event === 'done') saved++;
         if (plan) {
           $('#progCount').textContent = `${rows.childElementCount} / ${plan.count}`;
-          $('#progBar').style.width = (plan.kb ? (doneKb / plan.kb) * 100 : 0).toFixed(1) + '%';
+          overall(0);
         }
       } else if (ev.event === 'finish') {
         $('#progBar').style.width = '100%';
         $('#progGhost').innerHTML = '';
+        $('#progEta').textContent = '';
+        if (ev.saved) folder = ev.folder;
         toast(T('backup.done', ev.saved) + (ev.failed ? ' · ' + T('backup.failed', ev.failed) : ''));
       }
     });
@@ -627,60 +836,176 @@ async function runBackup(set) {
   backupRunning = false;
   go.disabled = false;
   go.textContent = T('backup.start');
-  if (saved) loadBackups();
-}
-
-async function loadBackups() {
-  const list = $('#backupList');
-  try {
-    const b = await fbsJson('backups');
-    $('#backupRoot').textContent = b.root;
-    if (!b.items.length) {
-      list.innerHTML = ghost('empty', T('backup.none'));
-      return;
-    }
-    list.innerHTML = b.items.map(x => `<div class="bitem" data-name="${esc(x.name)}"><span class="p">${esc(x.name)}/</span>` +
-      `<button class="btn-s" data-act="verify"${x.sums ? '' : ' disabled'}>${esc(T('backup.verify'))}</button>` +
-      `<button class="btn-s danger" data-act="delete">${esc(T('backup.delete'))}</button>` +
-      `<span class="m">${esc(T('backup.files', x.files, x.kb == null ? '–' : size(x.kb * 1024)))}</span></div>`).join('');
-  } catch (e) {
-    list.innerHTML = `<p class="note">${esc(T('err.generic', e.message || e))}</p>`;
+  if (saved) {
+    await loadBackups();
+    // Read the new backup back and check it, unless that was switched off.
+    if (folder && $('#verifyAfter').checked) runVerify(folder);
   }
 }
 
-$('#backupList').addEventListener('click', async e => {
-  const btn = e.target.closest('button');
-  if (!btn || btn.disabled) return;
-  const item = btn.closest('.bitem');
-  if (btn.dataset.act === 'delete') return askDelete(item.dataset.name);
-  const meta = item.querySelector('.m');
-  btn.disabled = true;
-  btn.textContent = T('backup.verifying');
-  let result = null;
-  const bad = [];
+// What a check found, by backup name: 'running', or { ok, bad, names }. Kept here, not in the
+// list's elements, so it is still shown after the list is drawn again (a new backup, a
+// language switch).
+const Verified = new Map();
+
+async function loadBackups() {
   try {
-    await Bridge.spawn(['verify', item.dataset.name], line => {
+    const b = await fbsJson('backups');
+    Backups.items = b.items;
+    Backups.root = b.root;
+    Backups.free = typeof b.free_kb === 'number' ? b.free_kb : null;
+    paintBackups();
+    renderFree();
+  } catch (e) {
+    $('#backupList').innerHTML = `<p class="note">${esc(T('err.generic', e.message || e))}</p>`;
+  }
+}
+
+// An archive being made, by backup name: { pct, text }.
+const Archiving = new Map();
+
+function paintBackups() {
+  const list = $('#backupList');
+  if (!Backups.items) return;
+  $('#backupRoot').textContent = Backups.root;
+  if (!Backups.items.length) {
+    list.innerHTML = ghost('empty', T('backup.none'));
+    return;
+  }
+  list.innerHTML = Backups.items.map(x => {
+    const v = Verified.get(x.name), ar = Archiving.get(x.name);
+    const busy = (v && v.running) || ar;
+    const job = ar || (v && v.running ? v : null);
+    const meta = job ? esc(job.text)
+      : !v ? esc(T('backup.files', x.files, x.kb == null ? '–' : size(x.kb * 1024)))
+        : v.bad ? `<span style="color:var(--danger)">✗ ${esc(T('backup.bad', v.bad))}: ${esc(iso(v.names.join(', ')))}</span>`
+          : `<span style="color:var(--ok)">✓ ${esc(T('backup.ok', v.ok))}</span>`;
+    return `<div class="bitem" data-name="${esc(x.name)}"><span class="p">${esc(x.name)}/</span>` +
+      `<span class="m">${meta}</span>` +
+      (job ? `<div class="meter"><i style="width:${job.pct.toFixed(1)}%"></i></div>` : '') +
+      `<div class="bacts"><button class="btn-s" data-act="verify"${x.sums && !busy ? '' : ' disabled'}>${esc(T(v && v.running ? 'backup.verifying' : 'backup.verify'))}</button>` +
+      `<button class="btn-s" data-act="${x.tar ? 'share' : 'archive'}"${busy ? ' disabled' : ''}>${esc(T(ar ? 'archive.running' : x.tar ? 'share.go' : 'archive.go'))}</button>` +
+      `<button class="btn-s danger" data-act="delete"${busy ? ' disabled' : ''}>${esc(T('backup.delete'))}</button></div></div>`;
+  }).join('');
+}
+
+async function runVerify(name) {
+  if (Verified.get(name)?.running) return;
+  const state = { running: true, pct: 0, text: T('backup.verifying') };
+  Verified.set(name, state);
+  paintBackups();
+  let result = null, error = '', rate = null, total = 0, doneKb = 0, n = 0, count = 0;
+  const bad = [];
+  // sha256sum says nothing while it reads, so the bar moves once per file; the time left
+  // comes from the files already read.
+  const show = () => {
+    state.pct = total ? Math.min(100, (doneKb / total) * 100) : 0;
+    state.text = [T('backup.checking', iso(`${n} / ${count}`)), rate ? rate.text(doneKb) : ''].filter(Boolean).join(' · ');
+    paintBackups();
+  };
+  try {
+    await Bridge.spawn(['verify', name], line => {
       let ev;
       try { ev = JSON.parse(line); } catch { return; }
-      if (ev.event === 'file' && ev.state !== 'ok') bad.push(ev.name);
+      if (ev.event === 'plan') { total = ev.kb || 0; count = ev.count; rate = Rate(total); rate.feed(0); show(); }
+      if (ev.event === 'start') { n++; state.cur = ev.kb || 0; show(); }
+      if (ev.event === 'file') {
+        if (ev.state !== 'ok') bad.push(ev.name);
+        doneKb += state.cur || 0;
+        if (rate) rate.feed(doneKb);
+        show();
+      }
       if (ev.event === 'finish') result = ev;
+      if (ev.event === 'error') error = ev.msg;
     });
-  } catch { /* shown as no result below */ }
-  btn.disabled = false;
-  btn.textContent = T('backup.verify');
-  if (!result) return toast(T('err.generic', 'verify'));
-  meta.innerHTML = result.bad
-    ? `<span style="color:var(--danger)">✗ ${esc(T('backup.bad', result.bad))}: ${esc(bad.join(', '))}</span>`
-    : `<span style="color:var(--ok)">✓ ${esc(T('backup.ok', result.ok))}</span>`;
+  } catch (e) { error = error || String(e.message || e); }
+  if (result) {
+    Verified.set(name, { ok: result.ok, bad: result.bad, names: bad });
+  } else {
+    Verified.delete(name);
+    toast(backupError({ msg: error || 'verify' }));
+  }
+  paintBackups();
+}
+
+// One .tar of a backup, next to its folder, to send as a single file.
+async function runArchive(name) {
+  if (Archiving.has(name)) return;
+  const state = { pct: 0, text: T('archive.running') };
+  Archiving.set(name, state);
+  paintBackups();
+  let done = null, error = null, rate = null, total = 0;
+  try {
+    await Bridge.spawn(['archive', name], line => {
+      let ev;
+      try { ev = JSON.parse(line); } catch { return; }
+      if (ev.event === 'plan') { total = ev.kb || 0; rate = Rate(total); rate.feed(0); }
+      if (ev.event === 'progress' && total) {
+        const kb = Number(ev.bytes) / 1024;
+        rate.feed(kb);
+        state.pct = Math.min(100, (kb / total) * 100);
+        state.text = [`${T('archive.running')} ${iso(`${size(kb * 1024)} / ${size(total * 1024)}`)}`, rate.text(kb)].filter(Boolean).join(' · ');
+        paintBackups();
+      }
+      if (ev.event === 'finish') done = ev;
+      if (ev.event === 'error') error = ev;
+    });
+  } catch (e) { error = error || { msg: String(e.message || e) }; }
+  Archiving.delete(name);
+  if (done) {
+    await loadBackups();
+    askShare(done.file, T('archive.done', size((done.kb || 0) * 1024)));
+  } else {
+    toast(backupError(error || { msg: 'tar' }));
+    paintBackups();
+  }
+}
+
+/* Sharing. fbs opens Android's share sheet only when it has an address for the file that
+   another app can read; "ok" means the sheet was asked for, never that something was sent.
+   When it cannot, the file's place is shown with a button to copy it. */
+function askShare(file, title) {
+  sheet(title, `<pre class="code wrap">${esc(file)}</pre>`,
+    [{ label: T('close') }, { label: T('share.go'), kind: '', onClick: () => { closeSheet(); shareFile(file); } }]);
+}
+async function shareFile(file) {
+  let r = null;
+  try { r = JSON.parse(await fbs('share', file)); } catch { /* shown as not possible below */ }
+  if (r && r.ok) return toast(T('share.opened'));
+  sheet(T('share.title'), `<p class="note">${esc(T('share.cannot'))}</p><pre class="code wrap">${esc(file)}</pre>`,
+    [{ label: T('close') }, { label: T('share.copy'), kind: '', onClick: () => { copy(file); closeSheet(); } }]);
+}
+
+$('#backupList').addEventListener('click', e => {
+  const btn = e.target.closest('button');
+  if (!btn || btn.disabled) return;
+  const name = btn.closest('.bitem').dataset.name;
+  if (btn.dataset.act === 'delete') return askDelete(name);
+  if (btn.dataset.act === 'archive') return runArchive(name);
+  if (btn.dataset.act === 'share') return shareFile(`${Backups.root}/${name}.tar`);
+  runVerify(name);
 });
 
+$('#verifyAfter').checked = readPref('verifyAfter', ['0', '1']) !== '0';
+$('#verifyAfter').addEventListener('change', e => savePref('verifyAfter', e.target.checked ? '1' : '0'));
+
+// How to put a backup back. Words only: nothing here writes to a partition.
+$('#restoreHelp').onclick = () => {
+  const cmd = 'fastboot flash boot_a boot_a.img';
+  sheet(T('restore.title'),
+    `<ol class="steps"><li>${esc(T('restore.1'))}</li><li>${esc(T('restore.2'))}</li><li>${esc(T('restore.3'))}</li></ol>` +
+    `<pre class="code">${esc(cmd)}</pre><p class="note warn">${esc(T('restore.warn'))}</p>`,
+    [{ label: T('copy'), onClick: () => copy(cmd) }, { label: T('close'), kind: '' }]);
+};
+
 function askDelete(name) {
-  sheet(T('backup.deleteTitle'), `<p class="note">${esc(T('backup.deleteBody', name))}</p>` + slider(T('slide.delete'), T('slide.deleting')),
+  sheet(T('backup.deleteTitle'), `<p class="note">${esc(T('backup.deleteBody', iso(name)))}</p>` + slider(T('slide.delete'), T('slide.deleting')),
     [{ label: T('cancel') }]);
   slideTo($('#sheetBody .slide'), async () => {
     try {
       const r = await fbsJson('delete', name);
       toast(r.ok ? T('backup.deleted') : T('err.generic', r.msg));
+      if (r.ok) Verified.delete(name);
     } catch (e) {
       toast(T('err.generic', e.message || e));
     }
@@ -785,8 +1110,14 @@ function renderMods() {
     }
     if (c.kind === 'replace') {
       return `<div class="card conflict"><h3>${esc(T('conflict.replace'))}</h3>${chips([c.by, ...c.modules])}` +
-        `<p class="note">${esc(T('conflict.replace.body', name(c.by), c.modules.map(name).join('، ')))}</p><pre class="paths">${esc(c.path)}</pre></div>`;
+        `<p class="note">${esc(T('conflict.replace.body', fsi(name(c.by)), c.modules.map(id => fsi(name(id))).join(i18n.lang === 'ar' ? '، ' : ', ')))}</p><pre class="paths">${esc(c.path)}</pre></div>`;
     }
+    if (c.kind === 'remove') {
+      return `<div class="card conflict"><h3>${esc(T('conflict.remove'))}</h3>${chips([c.by, ...c.modules])}` +
+        `<p class="note">${esc(T('conflict.remove.body', fsi(name(c.by)), c.modules.map(id => fsi(name(id))).join(i18n.lang === 'ar' ? '، ' : ', ')))}</p><pre class="paths">${esc(c.path)}</pre></div>`;
+    }
+    // A kind this page does not know (a newer fbs): nothing, rather than a wrong card.
+    if (c.kind !== 'prop') return '';
     return `<div class="card conflict prop"><h3>${esc(T('conflict.prop'))}</h3><pre class="paths">${esc(c.key)}</pre>` +
       `<div class="pvals">${c.values.map(v => `<b>${esc(name(v.module))}</b><code>${esc(v.value)}</code>`).join('')}</div>` +
       `<p class="note">${esc(T('conflict.prop.body'))}</p></div>`;
@@ -802,7 +1133,7 @@ function renderMods() {
     ].filter(Boolean).join('');
     const counts = [m.files && T('mods.files', m.files), m.props && T('mods.props', m.props)].filter(Boolean).join(' · ');
     return `<tr class="${m.enabled && !m.removing ? '' : 'off'}"><td><div class="mn"><b>${esc(m.name)}</b><small class="ltr">${esc(m.version)}</small></div>` +
-      `<div class="pd">${esc(m.id)}${counts ? ' · ' + esc(counts) : ''}</div></td><td><div class="mflags">${flags}</div></td></tr>`;
+      `<div class="mm"><span class="pd">${esc(m.id)}</span>${counts ? `<span>${esc(counts)}</span>` : ''}</div></td><td><div class="mflags">${flags}</div></td></tr>`;
   }).join('') : `<tr><td>${ghost('empty', T('mods.empty'))}</td></tr>`;
 }
 
@@ -821,7 +1152,8 @@ function renderTools() {
   $('#aboutVer').textContent = 'v' + i.fbs;
   kv($('#aboutKv'), [
     [T('about.version'), 'v' + i.fbs + (i.channel === 'beta' ? ' · ' + T('beta') : '')],
-    [T('about.backups'), '/sdcard/FastbootStudio/Backups'],
+    // A zero-width space after each slash: a narrow screen breaks the path there, not mid-word.
+    [T('about.backups'), '/sdcard/FastbootStudio/Backups'.replace(/\//g, '/\u200b')],
   ]);
 }
 
@@ -831,7 +1163,15 @@ $('#rebootGrid').addEventListener('click', e => {
   const name = b.querySelector('b').textContent;
   sheet(T('reboot.ask', name), `<p class="note">${esc(T('reboot.body'))}</p>`, [
     { label: T('cancel') },
-    { label: T('reboot.go'), kind: 'danger', onClick: async () => { closeSheet(); try { await fbs('reboot', b.dataset.r); } catch (err) { toast(T('err.generic', err.message)); } } },
+    { label: T('reboot.go'), kind: 'danger', onClick: async () => {
+      closeSheet();
+      // fbs answers before it restarts the phone; a refusal ({"ok":false}) is said, not dropped.
+      try {
+        const out = (await fbs('reboot', b.dataset.r)).trim();
+        const r = out ? JSON.parse(out) : { ok: true };
+        if (!r.ok) toast(r.msg === 'edl-qualcomm-only' ? `EDL: ${T('reboot.edl')}` : T('err.generic', iso(r.msg)));
+      } catch (err) { toast(T('err.generic', err.message || err)); }
+    } },
   ]);
 });
 
@@ -841,7 +1181,11 @@ $('#bundleGo').onclick = async e => {
   btn.textContent = T('bundle.making');
   try {
     const r = await fbsJson(...($('#redact').checked ? ['bundle'] : ['bundle', 'plain']));
-    $('#bundleOut').textContent = r.ok ? T('bundle.saved', r.file) : T('err.generic', r.msg);
+    $('#bundleOut').textContent = r.ok ? T('bundle.saved', iso(r.file)) : T('err.generic', r.msg);
+    // One file, so it can be shared as it is.
+    const share = $('#bundleShare');
+    share.hidden = !r.ok;
+    share.onclick = () => shareFile(r.file);
   } catch (err) {
     $('#bundleOut').textContent = T('err.generic', err.message || err);
   }
@@ -874,7 +1218,9 @@ function setLang(choice) {
   if (S.parts) { renderParts(); renderSets(); }
   if (S.super) renderSuper(S.super);
   renderMods();
-  if (!Mods.busy) $('#modsScan').textContent = T('mods.scan');
+  $('#modsScan').textContent = T(Mods.busy ? 'mods.scanning' : 'mods.scan');
+  if (backupRunning) $('#backupGo').textContent = T('backup.running');
+  if ($('#bundleGo').disabled) $('#bundleGo').textContent = T('bundle.making');
   Log.updateRules();
   Log.render();
   loadBackups();

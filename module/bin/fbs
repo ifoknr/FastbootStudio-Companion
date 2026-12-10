@@ -9,7 +9,11 @@ FBS_VERSION=2.5.3
 # beta while the module is experimental; stable once it is not. release.yml publishes a beta
 # as a pre-release, the WebUI shows a Beta badge, and tools/build.sh checks module.prop agrees.
 FBS_CHANNEL=stable
-FBS_LIB=${FBS_LIB:-${0%/*}/../lib}
+# Started as "sh fbs" from its own folder, $0 has no folder in it.
+case $0 in
+    */*) FBS_LIB=${FBS_LIB:-${0%/*}/../lib} ;;
+    *) FBS_LIB=${FBS_LIB:-../lib} ;;
+esac
 
 # shellcheck source=SCRIPTDIR/../lib/common.sh
 . "$FBS_LIB/common.sh" || exit 1
@@ -26,6 +30,10 @@ FBS_LIB=${FBS_LIB:-${0%/*}/../lib}
 # shellcheck source=SCRIPTDIR/../lib/modules.sh
 . "$FBS_LIB/modules.sh" || exit 1
 
+# A signal ends the job through "exit", so the clean-up a command asked for (trap ... EXIT in
+# backup_run and modules_json) runs under every shell.
+trap 'exit 1' HUP INT TERM
+
 usage() {
     cat <<EOF
 fbs $FBS_VERSION ($FBS_CHANNEL), Fastboot Studio Companion
@@ -41,6 +49,10 @@ fbs $FBS_VERSION ($FBS_CHANNEL), Fastboot Studio Companion
   last [lines]             the previous boot's kernel log (pstore)
   backup critical|boot|full
                            copy partitions to $DATA/Backups (JSON lines)
+  backup custom <partition>...
+                           copy only the partitions named
+  archive <folder>         one .tar of a backup, next to its folder (JSON lines)
+  share <file>             open Android's share sheet for an archive or a bundle (JSON)
   backups                  the backups on the phone (JSON)
   modules                  installed modules and the conflicts between them (JSON)
   verify <folder>          re-check a backup against its SHA256SUMS (JSON lines)
@@ -68,6 +80,8 @@ case $cmd in
     modules) modules_json ;;
     verify) verify_run "$@" ;;
     delete) delete_run "$@" ;;
+    archive) archive_run "$@" ;;
+    share) share_run "$@" ;;
     reboot) reboot_to "$@" ;;
     bundle) bundle_run "$@" ;;
     open) open_url "$@" ;;
