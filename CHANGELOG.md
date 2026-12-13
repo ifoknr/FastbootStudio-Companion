@@ -2,6 +2,20 @@
 
 <!-- The "## vX.Y.Z" section is the release notes and the Telegram post (.github/scripts/telegram-release.sh): keep it short. -->
 
+## v2.6.0
+- واجهة جديدة بالنعناعي والجرافيتي، وأيقونة جديدة: Ghosty يقرا كتاب
+- «اسحب للتأكيد» قبل حذف نسخة
+- حركة أنعم وصوت خفيف للأزرار
+- صفحة «حول» جديدة، وتقدّم النسخ بالسرعة والوقت الباقي
+- إصلاحات: فحص حجم وهاش النسخ، وحالة البوت لودر أدق
+
+**English**
+- A new mint and graphite WebUI, and a new icon: Ghosty reading a book
+- Slide to Confirm before deleting a backup
+- Smoother motion and a soft button sound
+- A new About page; backup progress with speed and time left
+- Fixes: backups checked for size and hash; a truer bootloader state
+
 ## v2.5.3
 - أيقونة زجاجية جديدة: شريحة وقطعة بازل، رمادي زجاجي بالليلي وأبيض مثلّج بالنهاري
 - الشعار بالواجهة يتبدّل مع الوضع الليلي والنهاري
