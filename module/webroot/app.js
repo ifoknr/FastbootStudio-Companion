@@ -146,8 +146,10 @@ function closeSheet() {
   if (sheetOpener && sheetOpener.isConnected) sheetOpener.focus();
   sheetOpener = null;
 }
-$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeSheet(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+// While a sheet's action runs (sheetBusy), the backdrop and Escape do not close it.
+let sheetBusy = false;
+$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet' && !sheetBusy) closeSheet(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !sheetBusy) closeSheet(); });
 
 /* ---------------------------------------------------------------- state and tabs */
 
@@ -267,7 +269,8 @@ function dial(label, pct, inner, note, cls) {
 // Ghosty in an empty or waiting state: one picture per theme.
 function ghost(kind, text) {
   return `<div class="ghost"><img class="gimg-d" src="ghosty/${kind}-dark.webp" alt="" width="112" height="112">` +
-    `<img class="gimg-l" src="ghosty/${kind}-light.webp" alt="" width="112" height="112"><p class="note">${esc(text)}</p></div>`;
+    `<img class="gimg-l" src="ghosty/${kind}-light.webp" alt="" width="112" height="112">` +
+    (text ? `<p class="note">${esc(text)}</p>` : '') + '</div>';
 }
 
 function stat(label, value, note, pct, cls) {
@@ -1002,6 +1005,9 @@ function askDelete(name) {
   sheet(T('backup.deleteTitle'), `<p class="note">${esc(T('backup.deleteBody', iso(name)))}</p>` + slider(T('slide.delete'), T('slide.deleting')),
     [{ label: T('cancel') }]);
   slideTo($('#sheetBody .slide'), async () => {
+    // The delete has started: Cancel and the backdrop can't close the sheet until it ends.
+    sheetBusy = true;
+    document.querySelectorAll('#sheetBtns button').forEach(b => { b.disabled = true; });
     try {
       const r = await fbsJson('delete', name);
       toast(r.ok ? T('backup.deleted') : T('err.generic', r.msg));
@@ -1009,6 +1015,7 @@ function askDelete(name) {
     } catch (e) {
       toast(T('err.generic', e.message || e));
     }
+    sheetBusy = false;
     closeSheet();
     loadBackups();
   });
