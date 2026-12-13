@@ -85,8 +85,8 @@
   setInterval(grow, 900);
 
   const backups = [
-    { name: 'Demo_Phone_DEMO0123456789_20260921-184012', files: 11, kb: 352256, sums: true, tar: false },
-    { name: 'Demo_Phone_DEMO0123456789_20260830-091233', files: 4, kb: 114688, sums: true, tar: false },
+    { name: 'Demo_Phone_DEMO0123456789_20260921-184012', files: 11, kb: 352256, sums: true, tar: false, missing: [] },
+    { name: 'Demo_Phone_DEMO0123456789_20260830-091233', files: 4, kb: 114688, sums: true, tar: false, missing: [] },
   ];
 
   const last = `#reason=kernel_panic
@@ -100,6 +100,24 @@
 [ 4211.121800] Kernel panic - not syncing: Fatal exception
 [ 4211.121812] SMP: stopping secondary CPUs
 [ 4211.130000] Rebooting in 5 seconds..`;
+
+  /* The long job of fbs status and fbs cancel. ?demo=running: a critical backup was already
+     running when the page opened; it moves on a step about every 300 ms. A backup started
+     from the page is a job too, so Stop works on it. */
+  let job = null;
+  function status(skip) {
+    if (!job) return { running: false, kind: null };
+    const quiet = job.list.filter(e => e.event !== 'progress');
+    const n = job.ended ? job.list.length : Math.min(job.list.length, Math.floor((Date.now() - job.t0) / 300) + 2);
+    const shown = job.list.slice(0, n);
+    let evs = shown.filter(e => e.event !== 'progress');
+    if (job.cancelled && !job.ended) { job.ended = true; job.list.push({ event: 'error', msg: 'cancelled' }); }
+    if (job.cancelled) evs = [...evs, { event: 'error', msg: 'cancelled' }];
+    if (n >= job.list.length && !job.ended) { job.ended = true; job.done && job.done(); }
+    const prog = [...shown].reverse().find(e => e.event === 'progress');
+    const running = !job.ended;
+    return { running, kind: job.kind, name: job.name, id: 'demo:1', count: Math.max(skip, evs.length), events: evs.slice(skip), progress: running && prog ? prog : null, all: quiet.length };
+  }
 
   function answer(args) {
     const [cmd, a1, a2] = args;
@@ -125,6 +143,12 @@
       // As on a phone where MediaStore gives no address for the file: not shared, path given.
       case 'share': return JSON.stringify(query.get('share') === 'ok' ? { ok: true, file: a1, uri: 'content://media/external/file/4711' } : { ok: false, msg: 'no-uri', file: a1 });
       case 'modules': return JSON.stringify(modules);
+      case 'status': return JSON.stringify(status(Number(a1) || 0));
+      case 'cancel': {
+        if (!job || job.cancelled || job.ended) return JSON.stringify({ ok: false, msg: 'none' });
+        job.cancelled = true;
+        return JSON.stringify({ ok: true, kind: job.kind });
+      }
       case 'delete': {
         const i = backups.findIndex(x => x.name === a1);
         if (i < 0) return JSON.stringify({ ok: false, msg: 'missing' });
@@ -180,11 +204,17 @@
         const steps = sec >= 4194304 ? 8 : 2;
         for (let i = 1; i <= steps; i++) out.push({ event: 'progress', name, bytes: String(Math.round(sec * S * i / steps)), of: String(sec * S) });
       }
+      // ?demo=incomplete: nvram comes out short, as a failing read would make it.
+      if (auto === 'incomplete' && name === 'nvram') {
+        out.push({ event: 'fail', name, msg: 'size: 512 of 33554432 bytes' });
+        return;
+      }
       out.push({ event: 'hash', name });
       out.push({ event: 'done', name, bytes: String(sec * S), sha256: 'demo' });
     });
-    out.push({ event: 'finish', folder, saved: list.length, failed: 0 });
-    backups.unshift({ name: folder, files: list.length, kb: out[0].kb, sums: true, tar: false });
+    const missing = out.filter(e => e.event === 'fail').map(e => e.name);
+    out.push({ event: 'finish', folder, saved: list.length - missing.length, failed: missing.length, missing });
+    backups.unshift({ name: folder, files: list.length - missing.length, kb: out[0].kb, sums: true, tar: false, missing });
     return out;
   }
 
@@ -219,12 +249,19 @@
   // up; ?demo=full starts the full set (its confirmation included), where super reports
   // progress for a while.
   const auto = new URLSearchParams(location.search).get('demo');
-  if (['backup', 'verify', 'custom', 'full', 'archive'].includes(auto)) {
+  if (auto === 'running') {
+    const list = events(['backup', 'critical']);
+    // Listed once the job's last line is out, as fbs would have it then.
+    const added = backups.shift();
+    job = { kind: 'backup', name: 'critical', list, t0: Date.now(), done: () => backups.unshift(added) };
+  }
+  if (['backup', 'verify', 'custom', 'full', 'archive', 'incomplete'].includes(auto)) {
     const tap = () => {
       const b = document.querySelector('#backupList [data-act="verify"]');
       if (!b || !document.querySelector('#customRows input')) return setTimeout(tap, 100);
       if (auto === 'verify') return b.click();
       if (auto === 'archive') return document.querySelector('#backupList [data-act="archive"]').click();
+      if (auto === 'incomplete') document.querySelector('input[name="set"][value="critical"]').click();
       if (auto === 'custom' || auto === 'full') {
         document.querySelector(`input[name="set"][value="${auto}"]`).click();
         if (auto === 'custom') {
@@ -259,13 +296,22 @@
       const args = unquote(JSON.parse(argsJson).join(' ')).slice(1);
       const list = events(args) || [];
       let i = 0;
+      // A job the page started: fbs cancel stops it, as on a phone.
+      const mine = args[0] === 'verify' ? null : (job = { kind: args[0], name: args[1], list: [], t0: 0, ended: false, spawned: true });
       const step = () => {
         const child = window[cb];
         if (!child) return;
+        if (mine && mine.cancelled) {
+          child.stdout.emit('data', JSON.stringify({ event: 'error', msg: 'cancelled' }));
+          mine.ended = true;
+          child.emit('exit', 1);
+          return;
+        }
         if (i < list.length) {
           child.stdout.emit('data', JSON.stringify(list[i++]));
           setTimeout(step, (args[0] === 'verify' ? 60 : 140) * slow);
         } else {
+          if (mine) mine.ended = true;
           child.emit('exit', 0);
         }
       };

@@ -39,6 +39,10 @@ const Bridge = (() => {
   }
 
   // A long job: onLine gets each stdout line as it arrives; resolves with the exit code.
+  // fbs prints one JSON object per line. Some bridges hand over one line per 'data' (without
+  // its newline), others any chunk of the output, which can end in the middle of a line: so
+  // the text is kept until it ends in a newline, or until what is kept is a whole JSON object
+  // (a part of an object never parses), and the rest is handed over at the exit.
   function spawn(args, onLine) {
     return new Promise((resolve, reject) => {
       const cb = cbName('spawn');
@@ -46,8 +50,20 @@ const Bridge = (() => {
       child.stdin = emitter();
       child.stdout = emitter();
       child.stderr = emitter();
-      child.stdout.on('data', d => String(d).split('\n').forEach(l => l && onLine(l)));
-      child.on('exit', code => { delete window[cb]; resolve(code); });
+      let held = '';
+      const whole = t => { try { JSON.parse(t); return true; } catch { return false; } };
+      child.stdout.on('data', d => {
+        const parts = (held + String(d)).split('\n');
+        held = parts.pop();
+        parts.forEach(l => l && onLine(l));
+        if (held && whole(held)) { onLine(held); held = ''; }
+      });
+      child.on('exit', code => {
+        if (held) onLine(held);
+        held = '';
+        delete window[cb];
+        resolve(code);
+      });
       child.on('error', e => { delete window[cb]; reject(e); });
       window[cb] = child;
       try {
@@ -114,7 +130,12 @@ async function copy(text) {
 }
 
 // A bottom sheet. buttons: [{label, kind, onClick}]; a button without onClick just closes.
+// kind: 'ghost' (the default when there is no kind), '' for the main button, or 'danger'.
+// While it is open the page behind is inert: Tab stays in the sheet and a screen reader reads
+// only the sheet. A sheet asked for while another one is busy (a delete running) waits its turn.
+const sheetQueue = [];
 function sheet(title, bodyHtml, buttons) {
+  if (sheetBusy) { sheetQueue.push([title, bodyHtml, buttons]); return; }
   $('#sheetTitle').textContent = title;
   $('#sheetBody').innerHTML = bodyHtml;
   const row = $('#sheetBtns');
@@ -122,34 +143,53 @@ function sheet(title, bodyHtml, buttons) {
   row.innerHTML = '';
   buttons.forEach(b => {
     const el = document.createElement('button');
-    el.className = 'btn ' + (b.kind || 'ghost');
+    el.className = ('btn ' + ('kind' in b ? b.kind : 'ghost')).trim();
     el.textContent = b.label;
     el.onclick = () => { if (b.onClick) b.onClick(); else closeSheet(); };
     row.append(el);
   });
   const el = $('#sheet');
   el.getAnimations({ subtree: true }).forEach(a => a.cancel());
-  if (el.hidden) sheetOpener = document.activeElement;
+  if (!sheetOpener && !el.contains(document.activeElement)) sheetOpener = document.activeElement;
   sheetOpen++;
   el.hidden = false;
+  setInert(true);
   FX.sheetIn(el);
   row.lastElementChild?.focus();
+}
+function setInert(on) {
+  $$('body > header, body > main, body > nav').forEach(x => { x.inert = on; if (on) x.setAttribute('aria-hidden', 'true'); else x.removeAttribute('aria-hidden'); });
 }
 // The sheet slides away; a sheet opened meanwhile stays open. Closing gives the focus back to
 // what opened the sheet, so a keyboard or a screen reader carries on from there.
 let sheetOpen = 0, sheetOpener = null;
-function closeSheet() {
+// focusTo: where the focus goes instead (the opener may be gone, as after a delete).
+function closeSheet(focusTo) {
   const el = $('#sheet');
   if (el.hidden) return;
   const mine = sheetOpen;
   FX.sheetOut(el, () => { if (mine === sheetOpen) el.hidden = true; });
-  if (sheetOpener && sheetOpener.isConnected) sheetOpener.focus();
+  setInert(false);
+  const to = focusTo && focusTo.isConnected ? focusTo : sheetOpener;
   sheetOpener = null;
+  if (sheetQueue.length) { sheet(...sheetQueue.shift()); sheetOpener = to; return; }
+  if (to && to.isConnected) to.focus();
 }
 // While a sheet's action runs (sheetBusy), the backdrop and Escape do not close it.
 let sheetBusy = false;
 $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet' && !sheetBusy) closeSheet(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !sheetBusy) closeSheet(); });
+document.addEventListener('keydown', e => {
+  if ($('#sheet').hidden) return;
+  if (e.key === 'Escape' && !sheetBusy) closeSheet();
+  // Tab goes round inside the sheet (inert keeps it there too; this is for older WebViews).
+  if (e.key === 'Tab') {
+    const f = $$('#sheet button:not([disabled]), #sheet [tabindex="0"], #sheet a[href], #sheet input:not([disabled])').filter(x => x.offsetParent !== null);
+    if (!f.length) return;
+    const i = f.indexOf(document.activeElement);
+    if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+    else if (!e.shiftKey && (i === -1 || i === f.length - 1)) { e.preventDefault(); f[0].focus(); }
+  }
+});
 
 /* ---------------------------------------------------------------- state and tabs */
 
@@ -160,7 +200,10 @@ function show(view) {
   const from = VIEWS.indexOf(S.view), to = VIEWS.indexOf(view);
   const moved = view !== S.view;
   S.view = view;
-  $$('.nav button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.v === view)));
+  $$('.nav button').forEach(b => {
+    b.setAttribute('aria-selected', String(b.dataset.v === view));
+    b.tabIndex = b.dataset.v === view ? 0 : -1;
+  });
   // Liquid Tabs: going forward the leading edge moves first, going back the other one.
   const nav = $('.nav');
   nav.toggleAttribute('data-back', to < from);
@@ -173,6 +216,21 @@ function show(view) {
   window.scrollTo(0, 0);
 }
 $$('.nav button').forEach(b => b.addEventListener('click', () => show(b.dataset.v)));
+// A tablist: the arrows move between the tabs (and open them), Home and End go to the ends.
+// Left and right follow the reading direction; up and down work too, for the side rail.
+$('.nav').addEventListener('keydown', e => {
+  const tabs = $$('.nav button');
+  const i = tabs.indexOf(document.activeElement);
+  if (i < 0) return;
+  const rtl = document.documentElement.dir === 'rtl';
+  const step = { ArrowRight: rtl ? -1 : 1, ArrowLeft: rtl ? 1 : -1, ArrowDown: 1, ArrowUp: -1 }[e.key];
+  let to = step ? (i + step + tabs.length) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+  if (to < 0) return;
+  e.preventDefault();
+  tabs[to].focus();
+  show(tabs[to].dataset.v);
+});
+$$('.nav button').forEach(b => { b.tabIndex = b.getAttribute('aria-selected') === 'true' ? 0 : -1; });
 
 /* ---------------------------------------------------------------- device */
 
@@ -184,7 +242,8 @@ function renderDevice() {
   const i = S.info;
   const name = i.model && i.brand && !i.model.toLowerCase().startsWith(i.brand.toLowerCase()) ? `${i.brand} ${i.model}` : i.model || i.brand;
   // "slot" stays as it is in both languages: this line is the phone's own Latin names.
-  $('#whoLine').textContent = [name, i.platform, i.slot ? 'slot ' + i.slot : ''].filter(Boolean).join(' · ');
+  // No break inside "slot _a": a narrow Arabic screen put "_a" alone on the next line.
+  $('#whoLine').textContent = [name, i.platform, i.slot ? 'slot\u00a0' + i.slot : ''].filter(Boolean).join(' · ');
   const root = $('#rootChip');
   root.textContent = i.root;
   root.hidden = !i.root || i.root === 'unknown';
@@ -718,10 +777,15 @@ function Rate(totalKb) {
 
 // Free space next to the button, and a warning before the tap when the chosen set does not
 // fit. fbs keeps 256 MiB spare and refuses by itself; this only says so earlier.
-const Backups = { items: null, root: '', free: null };
+const Backups = { items: null, root: '', free: null, known: false };
 function renderFree() {
   const el = $('#backupFree');
-  if (Backups.free == null) { el.textContent = ''; return; }
+  if (Backups.free == null) {
+    // df gave no answer: said, rather than nothing (fbs goes ahead, and says so again).
+    el.textContent = Backups.known ? T('backup.freeUnknown') : '';
+    el.className = 'note';
+    return;
+  }
   const set = $('input[name="set"]:checked').value;
   const needKb = backupSet(set).reduce((a, x) => a + Math.floor(x.sectors / 2), 0);
   const low = S.parts && needKb + 262144 > Backups.free;
@@ -754,7 +818,14 @@ $('#backupGo').onclick = () => {
   }
 };
 
-async function runBackup(set, names = []) {
+// A long job's lines, one JSON object each.
+const parseLine = fn => line => { let ev; try { ev = JSON.parse(line); } catch { return; } fn(ev); };
+
+/* A backup on screen: the progress card, filled from the job's lines. They come from the
+   spawn that started it, or, for a backup that was already running when the page opened, from
+   fbs status (followJob). end() puts the result up: a backup that lost a partition stays on
+   screen, with the names, until it is dismissed. */
+function backupView() {
   backupRunning = true;
   const go = $('#backupGo');
   go.disabled = true;
@@ -763,9 +834,18 @@ async function runBackup(set, names = []) {
   rows.innerHTML = '';
   $('#progGhost').innerHTML = ghost('load', T('backup.running'));
   $('#progCard').hidden = false;
+  $('#progTitle').textContent = '';
+  $('#progCount').textContent = '';
   $('#progBar').style.width = '0';
   $('#progEta').textContent = '';
-  let plan = null, doneKb = 0, saved = 0, folder = '', rate = null;
+  $('#progNote').hidden = true;
+  $('#progResult').hidden = true;
+  const cancel = $('#progCancel');
+  cancel.hidden = false;
+  cancel.disabled = false;
+  cancel.textContent = T('job.cancel');
+  let plan = null, doneKb = 0, saved = 0, rate = null, finish = null, error = null;
+  const failed = [];
   const rowOf = name => rows.querySelector(`[data-n="${CSS.escape(name)}"]`);
   const row = name => rowOf(name)?.querySelector('.st');
   // The big bar goes by bytes, not by how many partitions are done: super alone is most of a
@@ -776,75 +856,165 @@ async function runBackup(set, names = []) {
     rate.feed(doneKb + curKb);
     $('#progEta').textContent = rate.text(doneKb + curKb);
   };
-  try {
-    await Bridge.spawn(['backup', set, ...names], line => {
-      let ev;
-      try { ev = JSON.parse(line); } catch { return; }
-      if (ev.event === 'error') {
-        toast(backupError(ev));
-        $('#progCard').hidden = true;
-      } else if (ev.event === 'plan') {
-        plan = ev;
-        rate = Rate(ev.kb);
-        rate.feed(0);
-        $('#progTitle').textContent = ev.folder;
-        $('#progCount').textContent = `0 / ${ev.count}`;
-      } else if (ev.event === 'start') {
-        rows.insertAdjacentHTML('afterbegin', `<div class="prow run" data-n="${esc(ev.name)}"><span class="pn">${esc(ev.name)}.img</span><span class="st">${size(ev.kb * 1024)}…</span><div class="meter"><i></i></div></div>`);
-        ev.kb && (row(ev.name).dataset.kb = ev.kb);
-      } else if (ev.event === 'progress') {
-        const r = rowOf(ev.name);
-        if (r) {
-          const b = Number(ev.bytes), of = Number(ev.of) || 0;
-          r.dataset.p = '1';
-          r.querySelector('.meter i').style.width = (of ? Math.min(100, (b / of) * 100) : 0).toFixed(1) + '%';
-          r.querySelector('.st').textContent = `${size(b)} / ${size(of)}`;
-          overall(b / 1024);
-        }
-      } else if (ev.event === 'hash') {
-        // The copy is whole; reading it back for its SHA-256 is the slow part that is left.
-        const r = rowOf(ev.name);
-        if (r) {
-          r.classList.add('hash');
-          r.querySelector('.meter i').style.width = '100%';
-          r.querySelector('.st').textContent = T('backup.hashing');
-          r.querySelector('.st').classList.add('txt');
-          overall(Number(r.querySelector('.st').dataset.kb || 0));
-        }
-      } else if (ev.event === 'done' || ev.event === 'fail') {
-        const st = row(ev.name);
-        if (st) {
-          rowOf(ev.name).classList.remove('run', 'hash');
-          doneKb += Number(st.dataset.kb || 0);
-          st.textContent = ev.event === 'done' ? '✓ ' + size(Number(ev.bytes)) : '✗';
-          st.className = 'st ' + (ev.event === 'done' ? 'ok' : 'bad');
-          if (ev.event === 'fail') { st.title = ev.msg; st.setAttribute('aria-label', '✗ ' + ev.msg); }
-        }
-        if (ev.event === 'done') saved++;
-        if (plan) {
-          $('#progCount').textContent = `${rows.childElementCount} / ${plan.count}`;
-          overall(0);
-        }
-      } else if (ev.event === 'finish') {
-        $('#progBar').style.width = '100%';
-        $('#progGhost').innerHTML = '';
-        $('#progEta').textContent = '';
-        if (ev.saved) folder = ev.folder;
-        toast(T('backup.done', ev.saved) + (ev.failed ? ' · ' + T('backup.failed', ev.failed) : ''));
+  function onEvent(ev) {
+    if (ev.event === 'error') {
+      error = ev;
+    } else if (ev.event === 'warn') {
+      const n = $('#progNote');
+      n.textContent = T('warn.' + ev.msg) === 'warn.' + ev.msg ? ev.msg : T('warn.' + ev.msg);
+      n.hidden = false;
+    } else if (ev.event === 'plan') {
+      plan = ev;
+      rate = Rate(ev.kb);
+      rate.feed(0);
+      $('#progTitle').textContent = ev.folder;
+      $('#progCount').textContent = `0 / ${ev.count}`;
+    } else if (ev.event === 'start') {
+      if (rowOf(ev.name)) return;
+      rows.insertAdjacentHTML('afterbegin', `<div class="prow run" data-n="${esc(ev.name)}"><span class="pn">${esc(ev.name)}.img</span><span class="st">${size(ev.kb * 1024)}…</span><div class="meter"><i></i></div></div>`);
+      ev.kb && (row(ev.name).dataset.kb = ev.kb);
+    } else if (ev.event === 'progress') {
+      const r = rowOf(ev.name);
+      if (r && r.classList.contains('run')) {
+        const b = Number(ev.bytes), of = Number(ev.of) || 0;
+        r.dataset.p = '1';
+        r.querySelector('.meter i').style.width = (of ? Math.min(100, (b / of) * 100) : 0).toFixed(1) + '%';
+        r.querySelector('.st').textContent = `${size(b)} / ${size(of)}`;
+        overall(b / 1024);
       }
-    });
+    } else if (ev.event === 'hash') {
+      // The copy is whole; reading it back for its SHA-256 is the slow part that is left.
+      const r = rowOf(ev.name);
+      if (r) {
+        r.classList.add('hash');
+        r.querySelector('.meter i').style.width = '100%';
+        r.querySelector('.st').textContent = T('backup.hashing');
+        r.querySelector('.st').classList.add('txt');
+        overall(Number(r.querySelector('.st').dataset.kb || 0));
+      }
+    } else if (ev.event === 'done' || ev.event === 'fail') {
+      const st = row(ev.name);
+      if (st) {
+        rowOf(ev.name).classList.remove('run', 'hash');
+        doneKb += Number(st.dataset.kb || 0);
+        st.textContent = ev.event === 'done' ? '✓ ' + size(Number(ev.bytes)) : '✗';
+        st.className = 'st ' + (ev.event === 'done' ? 'ok' : 'bad');
+        if (ev.event === 'fail') { st.title = ev.msg; st.setAttribute('aria-label', '✗ ' + ev.msg); }
+      }
+      if (ev.event === 'done') saved++; else failed.push(ev.name);
+      if (plan) {
+        $('#progCount').textContent = `${rows.childElementCount} / ${plan.count}`;
+        overall(0);
+      }
+    } else if (ev.event === 'finish') {
+      finish = ev;
+      $('#progBar').style.width = '100%';
+    }
+  }
+  async function end() {
+    backupRunning = false;
+    go.disabled = false;
+    go.textContent = T('backup.start');
+    cancel.hidden = true;
+    $('#progGhost').innerHTML = '';
+    $('#progEta').textContent = '';
+    const res = $('#progResult');
+    const say = (text, bad) => {
+      $('#progResultText').textContent = text;
+      res.classList.toggle('bad', !!bad);
+      res.setAttribute('role', bad ? 'alert' : 'status');
+      res.hidden = false;
+    };
+    if (finish) {
+      const missing = finish.missing || failed;
+      if (finish.failed) say(T('backup.incomplete', finish.saved, iso(missing.join(', '))), true);
+      else say(T('backup.done', finish.saved), false);
+    } else if (error && error.msg === 'cancelled') {
+      say(T('backup.cancelled'), false);
+    } else {
+      // Refused before anything was copied (busy, space, a name): said, and the card goes.
+      toast(backupError(error || { msg: 'backup' }));
+      $('#progCard').hidden = true;
+    }
+    if (saved) {
+      await loadBackups();
+      // Read the new backup back and check it, unless that was switched off.
+      if (finish && finish.saved && $('#verifyAfter').checked) runVerify(finish.folder);
+    }
+  }
+  return { onEvent, end };
+}
+$('#progDismiss').onclick = () => {
+  $('#progCard').hidden = true;
+  $('#backupGo').focus();
+};
+
+async function runBackup(set, names = []) {
+  const v = backupView();
+  try {
+    await Bridge.spawn(['backup', set, ...names], parseLine(v.onEvent));
   } catch (e) {
     toast(T('err.generic', e.message || e));
   }
-  backupRunning = false;
-  go.disabled = false;
-  go.textContent = T('backup.start');
-  if (saved) {
-    await loadBackups();
-    // Read the new backup back and check it, unless that was switched off.
-    if (folder && $('#verifyAfter').checked) runVerify(folder);
+  await v.end();
+}
+
+/* A job that was started before this page was opened (the WebUI was closed while a backup
+   ran): followed through fbs status, once a second, until it ends. "id" tells it apart from
+   a job started later. */
+async function followJob(first, onEvent) {
+  let seen = 0, last = '';
+  const take = st => {
+    st.events.forEach(onEvent);
+    seen = st.count;
+    if (st.running && st.progress) {
+      const k = JSON.stringify(st.progress);
+      if (k !== last) { last = k; onEvent(st.progress); }
+    }
+  };
+  take(first);
+  for (;;) {
+    await new Promise(r => setTimeout(r, 1000));
+    let st;
+    try { st = await fbsJson('status', String(seen)); } catch { continue; }
+    if (st.id !== first.id) break;
+    take(st);
+    if (!st.running) break;
   }
 }
+
+// On start: a backup or an archive that is running is shown, and can be followed or stopped.
+async function resumeJob() {
+  let st;
+  try { st = await fbsJson('status'); } catch { return; }
+  if (!st || !st.running) return;
+  if (st.kind === 'backup' && !backupRunning) {
+    const v = backupView();
+    await followJob(st, v.onEvent);
+    await v.end();
+  } else if (st.kind === 'archive') {
+    runArchive(st.name, st);
+  }
+}
+
+/* Stopping a long job. fbs cancel stops it the way a cut-off job is cleaned up: the copy is
+   stopped and the unfinished folder or file removed. The job's own lines then end with
+   "cancelled". */
+function askCancel(kind) {
+  sheet(T(kind === 'archive' ? 'job.cancelArchive' : 'job.cancelTitle'), `<p class="note">${esc(T('job.cancelBody'))}</p>`, [
+    { label: T('job.keep') },
+    { label: T('job.stop'), kind: 'danger', onClick: async () => {
+      closeSheet();
+      const btn = $('#progCancel');
+      if (kind === 'backup') { btn.disabled = true; btn.textContent = T('job.stopping'); }
+      try {
+        const r = await fbsJson('cancel');
+        if (!r.ok && r.msg !== 'none') toast(T('err.generic', iso(r.msg)));
+      } catch (e) { toast(T('err.generic', e.message || e)); }
+    } },
+  ]);
+}
+$('#progCancel').onclick = () => askCancel('backup');
 
 // What a check found, by backup name: 'running', or { ok, bad, names }. Kept here, not in the
 // list's elements, so it is still shown after the list is drawn again (a new backup, a
@@ -857,6 +1027,7 @@ async function loadBackups() {
     Backups.items = b.items;
     Backups.root = b.root;
     Backups.free = typeof b.free_kb === 'number' ? b.free_kb : null;
+    Backups.known = true;
     paintBackups();
     renderFree();
   } catch (e) {
@@ -866,6 +1037,19 @@ async function loadBackups() {
 
 // An archive being made, by backup name: { pct, text }.
 const Archiving = new Map();
+
+// What a backup's line says while a job runs on it, or what it holds.
+function itemMeta(x) {
+  const v = Verified.get(x.name), ar = Archiving.get(x.name);
+  const job = ar || (v && v.running ? v : null);
+  const meta = job ? esc(job.text)
+    : !v ? esc(T('backup.files', x.files, x.kb == null ? '–' : size(x.kb * 1024)))
+      : v.bad ? `<span style="color:var(--danger)">✗ ${esc(T('backup.bad', v.bad))}: ${esc(iso(v.names.join(', ')))}</span>`
+        : `<span style="color:var(--ok)">✓ ${esc(T('backup.ok', v.ok))}</span>`;
+  // A backup that lost a partition says so whatever else is shown: it is not the whole set.
+  const miss = x.missing && x.missing.length ? `<span class="miss">⚠ ${esc(T('backup.missing', iso(x.missing.join(', '))))}</span>` : '';
+  return meta + miss;
+}
 
 function paintBackups() {
   const list = $('#backupList');
@@ -879,17 +1063,27 @@ function paintBackups() {
     const v = Verified.get(x.name), ar = Archiving.get(x.name);
     const busy = (v && v.running) || ar;
     const job = ar || (v && v.running ? v : null);
-    const meta = job ? esc(job.text)
-      : !v ? esc(T('backup.files', x.files, x.kb == null ? '–' : size(x.kb * 1024)))
-        : v.bad ? `<span style="color:var(--danger)">✗ ${esc(T('backup.bad', v.bad))}: ${esc(iso(v.names.join(', ')))}</span>`
-          : `<span style="color:var(--ok)">✓ ${esc(T('backup.ok', v.ok))}</span>`;
     return `<div class="bitem" data-name="${esc(x.name)}"><span class="p">${esc(x.name)}/</span>` +
-      `<span class="m">${meta}</span>` +
+      `<span class="m">${itemMeta(x)}</span>` +
       (job ? `<div class="meter"><i style="width:${job.pct.toFixed(1)}%"></i></div>` : '') +
       `<div class="bacts"><button class="btn-s" data-act="verify"${x.sums && !busy ? '' : ' disabled'}>${esc(T(v && v.running ? 'backup.verifying' : 'backup.verify'))}</button>` +
-      `<button class="btn-s" data-act="${x.tar ? 'share' : 'archive'}"${busy ? ' disabled' : ''}>${esc(T(ar ? 'archive.running' : x.tar ? 'share.go' : 'archive.go'))}</button>` +
+      // While its archive is being made, that button stops it.
+      (ar ? `<button class="btn-s" data-act="cancel">${esc(T('job.cancel'))}</button>`
+        : `<button class="btn-s" data-act="${x.tar ? 'share' : 'archive'}"${busy ? ' disabled' : ''}>${esc(T(x.tar ? 'share.go' : 'archive.go'))}</button>`) +
       `<button class="btn-s danger" data-act="delete"${busy ? ' disabled' : ''}>${esc(T('backup.delete'))}</button></div></div>`;
   }).join('');
+}
+
+// While a job runs on one backup, only its own line and meter change: the list is not drawn
+// again each second (that would also move a screen reader's place and a pressed button).
+function paintJob(name) {
+  const el = $(`#backupList .bitem[data-name="${CSS.escape(name)}"]`);
+  const x = Backups.items?.find(i => i.name === name);
+  const job = Archiving.get(name) || Verified.get(name);
+  const meter = el?.querySelector('.meter i');
+  if (!el || !x || !job || !meter) return paintBackups();
+  el.querySelector('.m').innerHTML = itemMeta(x);
+  meter.style.width = (job.pct || 0).toFixed(1) + '%';
 }
 
 async function runVerify(name) {
@@ -904,12 +1098,10 @@ async function runVerify(name) {
   const show = () => {
     state.pct = total ? Math.min(100, (doneKb / total) * 100) : 0;
     state.text = [T('backup.checking', iso(`${n} / ${count}`)), rate ? rate.text(doneKb) : ''].filter(Boolean).join(' · ');
-    paintBackups();
+    paintJob(name);
   };
   try {
-    await Bridge.spawn(['verify', name], line => {
-      let ev;
-      try { ev = JSON.parse(line); } catch { return; }
+    await Bridge.spawn(['verify', name], parseLine(ev => {
       if (ev.event === 'plan') { total = ev.kb || 0; count = ev.count; rate = Rate(total); rate.feed(0); show(); }
       if (ev.event === 'start') { n++; state.cur = ev.kb || 0; show(); }
       if (ev.event === 'file') {
@@ -920,7 +1112,7 @@ async function runVerify(name) {
       }
       if (ev.event === 'finish') result = ev;
       if (ev.event === 'error') error = ev.msg;
-    });
+    }));
   } catch (e) { error = error || String(e.message || e); }
   if (result) {
     Verified.set(name, { ok: result.ok, bad: result.bad, names: bad });
@@ -931,35 +1123,36 @@ async function runVerify(name) {
   paintBackups();
 }
 
-// One .tar of a backup, next to its folder, to send as a single file.
-async function runArchive(name) {
+// One .tar of a backup, next to its folder, to send as a single file. attach: the status of
+// an archive that was already running when the page opened (followed, not started).
+async function runArchive(name, attach) {
   if (Archiving.has(name)) return;
   const state = { pct: 0, text: T('archive.running') };
   Archiving.set(name, state);
   paintBackups();
   let done = null, error = null, rate = null, total = 0;
+  const onEvent = ev => {
+    if (ev.event === 'plan') { total = ev.kb || 0; rate = Rate(total); rate.feed(0); }
+    if (ev.event === 'progress' && total) {
+      const kb = Number(ev.bytes) / 1024;
+      rate.feed(kb);
+      state.pct = Math.min(100, (kb / total) * 100);
+      state.text = [`${T('archive.running')} ${iso(`${size(kb * 1024)} / ${size(total * 1024)}`)}`, rate.text(kb)].filter(Boolean).join(' · ');
+      paintJob(name);
+    }
+    if (ev.event === 'finish') done = ev;
+    if (ev.event === 'error') error = ev;
+  };
   try {
-    await Bridge.spawn(['archive', name], line => {
-      let ev;
-      try { ev = JSON.parse(line); } catch { return; }
-      if (ev.event === 'plan') { total = ev.kb || 0; rate = Rate(total); rate.feed(0); }
-      if (ev.event === 'progress' && total) {
-        const kb = Number(ev.bytes) / 1024;
-        rate.feed(kb);
-        state.pct = Math.min(100, (kb / total) * 100);
-        state.text = [`${T('archive.running')} ${iso(`${size(kb * 1024)} / ${size(total * 1024)}`)}`, rate.text(kb)].filter(Boolean).join(' · ');
-        paintBackups();
-      }
-      if (ev.event === 'finish') done = ev;
-      if (ev.event === 'error') error = ev;
-    });
+    if (attach) await followJob(attach, onEvent);
+    else await Bridge.spawn(['archive', name], parseLine(onEvent));
   } catch (e) { error = error || { msg: String(e.message || e) }; }
   Archiving.delete(name);
   if (done) {
     await loadBackups();
     askShare(done.file, T('archive.done', size((done.kb || 0) * 1024)));
   } else {
-    toast(backupError(error || { msg: 'tar' }));
+    toast(error && error.msg === 'cancelled' ? T('archive.cancelled') : backupError(error || { msg: 'tar' }));
     paintBackups();
   }
 }
@@ -985,6 +1178,7 @@ $('#backupList').addEventListener('click', e => {
   const name = btn.closest('.bitem').dataset.name;
   if (btn.dataset.act === 'delete') return askDelete(name);
   if (btn.dataset.act === 'archive') return runArchive(name);
+  if (btn.dataset.act === 'cancel') return askCancel('archive');
   if (btn.dataset.act === 'share') return shareFile(`${Backups.root}/${name}.tar`);
   runVerify(name);
 });
@@ -1002,35 +1196,45 @@ $('#restoreHelp').onclick = () => {
 };
 
 function askDelete(name) {
-  sheet(T('backup.deleteTitle'), `<p class="note">${esc(T('backup.deleteBody', iso(name)))}</p>` + slider(T('slide.delete'), T('slide.deleting')),
+  sheet(T('backup.deleteTitle'), `<p class="note">${esc(T('backup.deleteBody', iso(name)))}</p>` + slider(T('slide.delete'), T('slide.deleting'), T('slide.confirm')),
     [{ label: T('cancel') }]);
   slideTo($('#sheetBody .slide'), async () => {
     // The delete has started: Cancel and the backdrop can't close the sheet until it ends.
     sheetBusy = true;
     document.querySelectorAll('#sheetBtns button').forEach(b => { b.disabled = true; });
+    // Where the focus goes after: the next backup in the list (or the one before), as the
+    // button that opened the sheet goes with its backup.
+    const names = (Backups.items || []).map(x => x.name);
+    const at = names.indexOf(name);
+    const next = names[at + 1] ?? names[at - 1];
     try {
       const r = await fbsJson('delete', name);
-      toast(r.ok ? T('backup.deleted') : T('err.generic', r.msg));
+      toast(r.ok ? T('backup.deleted') : r.msg === 'busy' ? T('err.busy') : T('err.generic', r.msg));
       if (r.ok) Verified.delete(name);
     } catch (e) {
       toast(T('err.generic', e.message || e));
     }
+    await loadBackups();
     sheetBusy = false;
-    closeSheet();
-    loadBackups();
+    const to = (next != null && $(`#backupList .bitem[data-name="${CSS.escape(next)}"] button`)) || $('#backupList');
+    closeSheet(to);
   });
 }
 
-/* Slide to Confirm: the knob commits at 85% of the track; arrows, Enter and End work too. */
-function slider(label, done) {
+/* Slide to Confirm: the knob commits at 85% of the track; the arrow keys (all four), Enter
+   and End work too. A tap on the knob without a slide (what TalkBack's double tap gives, and
+   Switch Access) shows a plain button that confirms instead: a second, explicit step. */
+function slider(label, done, confirm) {
   return `<div class="slide"><div class="fill" aria-hidden="true"></div><span class="lbl" aria-hidden="true">${esc(label)}</span>` +
     `<button type="button" class="knob" role="slider" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">` +
     `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>` +
-    `<div class="ok" role="status"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round"><path d="M5 12.5l4.5 4.5L19 7"/></svg><span>${esc(done)}</span></div></div>`;
+    `<div class="ok" role="status"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round"><path d="M5 12.5l4.5 4.5L19 7"/></svg><span>${esc(done)}</span></div></div>` +
+    `<button type="button" class="btn danger slide-confirm" hidden>${esc(confirm)}</button>`;
 }
 function slideTo(el, onDone) {
   const knob = el.querySelector('.knob');
-  let p = 0, drag = null;
+  const confirm = el.nextElementSibling?.classList.contains('slide-confirm') ? el.nextElementSibling : null;
+  let p = 0, drag = null, moved = false;
   const max = () => el.clientWidth - knob.offsetWidth - 8;
   const set = v => {
     p = Math.min(1, Math.max(0, v));
@@ -1039,9 +1243,11 @@ function slideTo(el, onDone) {
     knob.setAttribute('aria-valuenow', Math.round(p * 100));
   };
   const commit = () => {
+    if (el.classList.contains('done')) return;
     drag = null;
     el.classList.remove('drag');
     el.classList.add('done');
+    if (confirm) confirm.hidden = true;
     set(1);
     FX.click();
     onDone();
@@ -1051,21 +1257,31 @@ function slideTo(el, onDone) {
     if (el.classList.contains('done')) return;
     try { knob.setPointerCapture(e.pointerId); } catch { /* fine without */ }
     drag = { x0: e.clientX, p0: p };
+    moved = false;
     el.classList.add('drag');
   });
   knob.addEventListener('pointermove', e => {
     if (!drag) return;
+    if (Math.abs(e.clientX - drag.x0) > 6) moved = true;
     const v = drag.p0 + (e.clientX - drag.x0) * sign() / max();
     if (v >= 0.85) commit(); else set(v);
   });
   const up = () => { if (!drag) return; drag = null; el.classList.remove('drag'); set(0); };
   knob.addEventListener('pointerup', up);
   knob.addEventListener('pointercancel', up);
+  // A tap, not a slide: the explicit button comes up, and takes the focus.
+  knob.addEventListener('click', () => {
+    if (el.classList.contains('done') || moved || !confirm) { moved = false; return; }
+    confirm.hidden = false;
+    confirm.focus();
+  });
+  if (confirm) confirm.addEventListener('click', commit);
   knob.addEventListener('keydown', e => {
     if (el.classList.contains('done')) return;
     const fw = sign() > 0 ? 'ArrowRight' : 'ArrowLeft', bk = sign() > 0 ? 'ArrowLeft' : 'ArrowRight';
     let v = p;
-    if (e.key === fw) v += 0.25; else if (e.key === bk) v -= 0.25;
+    if (e.key === fw || e.key === 'ArrowUp' || e.key === 'PageUp') v += 0.25;
+    else if (e.key === bk || e.key === 'ArrowDown' || e.key === 'PageDown') v -= 0.25;
     else if (e.key === 'Enter' || e.key === ' ' || e.key === 'End') v = 1;
     else if (e.key === 'Home' || e.key === 'Escape') v = 0;
     else return;
@@ -1188,7 +1404,8 @@ $('#bundleGo').onclick = async e => {
   btn.textContent = T('bundle.making');
   try {
     const r = await fbsJson(...($('#redact').checked ? ['bundle'] : ['bundle', 'plain']));
-    $('#bundleOut').textContent = r.ok ? T('bundle.saved', iso(r.file)) : T('err.generic', r.msg);
+    // The masking is by patterns and can miss something: the file is looked over first.
+    $('#bundleOut').textContent = r.ok ? T('bundle.saved', iso(r.file)) + ' ' + T(r.redacted ? 'bundle.check' : 'bundle.plain') : T('err.generic', r.msg);
     // One file, so it can be shared as it is.
     const share = $('#bundleShare');
     share.hidden = !r.ok;
@@ -1227,6 +1444,7 @@ function setLang(choice) {
   renderMods();
   $('#modsScan').textContent = T(Mods.busy ? 'mods.scanning' : 'mods.scan');
   if (backupRunning) $('#backupGo').textContent = T('backup.running');
+  if (!$('#progCancel').disabled) $('#progCancel').textContent = T('job.cancel');
   if ($('#bundleGo').disabled) $('#bundleGo').textContent = T('bundle.making');
   Log.updateRules();
   Log.render();
@@ -1367,6 +1585,7 @@ async function start() {
     S.super = await fbsJson('super');
     renderSuper(S.super);
   } catch { /* no super card */ }
+  resumeJob();
 }
 
 start();

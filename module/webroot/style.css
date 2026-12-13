@@ -87,7 +87,9 @@ button { touch-action: manipulation; }
 .appbar .title { font-weight: 700; font-size: 1.05rem; line-height: 1.25; display: flex; align-items: center; gap: .5rem; }
 .appbar .title .chip { font-size: .7rem; padding: .05rem .45rem; }
 .wm { display: block; height: 1em; overflow: visible; }
-.appbar .sub { font-size: .78rem; color: var(--faint); direction: ltr; unicode-bidi: isolate; }
+.who { min-width: 0; }
+/* One line: a narrow screen cuts it at the end rather than wrapping "slot _a" under it. */
+.appbar .sub { font-size: .78rem; color: var(--faint); direction: ltr; unicode-bidi: isolate; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 [dir="rtl"] .appbar .sub { text-align: right; }
 .bar-end { display: flex; align-items: center; gap: .5rem; }
 .iconbtn { width: 2.5rem; height: 2.5rem; border-radius: 999px; border: 0; background: var(--raised); display: grid; place-items: center; cursor: pointer; padding: 0; }
@@ -275,7 +277,8 @@ main { padding: .75rem 1rem calc(var(--bottom) + 7rem); max-width: 1500px; margi
 .blist { display: flex; flex-direction: column; gap: .8rem; }
 .bitem { display: grid; grid-template-columns: 1fr auto auto; gap: .15rem .5rem; align-items: center; font-size: .88rem; padding-bottom: .8rem; border-bottom: 1px solid var(--line); }
 .bitem:last-child { border-bottom: 0; padding-bottom: 0; }
-.bitem .p { font-family: var(--mono); font-size: .78rem; direction: ltr; unicode-bidi: isolate; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* The whole name, wrapped where it must: its end (the date) is the part that tells backups apart. */
+.bitem .p { font-family: var(--mono); font-size: .78rem; direction: ltr; unicode-bidi: isolate; overflow-wrap: anywhere; min-width: 0; }
 [dir="rtl"] .bitem .p { text-align: right; }
 .bitem .m { color: var(--faint); font-size: .78rem; grid-column: 1; grid-row: 2; }
 .bitem .p { grid-column: 1; grid-row: 1; }
@@ -498,6 +501,15 @@ pre.code .hit { color: var(--danger); }
 [dir="rtl"] .crow .ps { text-align: left; }
 .crow.off { cursor: not-allowed; }
 .crow.off .pn, .crow.off .ps { color: var(--faint); }
+
+/* A backup that lacks a partition says so under its name. */
+.bitem .miss { display: block; color: var(--danger); }
+/* The result of a backup, kept on screen until dismissed; red when a partition is missing. */
+.presult { display: flex; align-items: center; gap: .6rem; margin: 0 0 .6rem; padding: .6rem .8rem; border-radius: .9rem; background: var(--raised); }
+.presult p { margin: 0; flex: 1; font-size: .88rem; }
+.presult.bad { background: var(--danger-soft); color: var(--danger); }
+#progCancel { margin: 0 0 .6rem; }
+.slide-confirm { margin-top: .6rem; }
 
 /* Over an open sheet the toast goes to the top, clear of the sheet's text and buttons. */
 .sheet:not([hidden]) ~ .toast { bottom: auto; top: calc(var(--top) + 4rem); }

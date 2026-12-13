@@ -54,6 +54,15 @@ for lang in en ar; do
     dom=$("$CHROME" --headless --no-sandbox --disable-gpu --virtual-time-budget=6000 --dump-dom "file://$PAGE?lang=$lang&demo=archive#backup" 2>/dev/null)
     check "an archive is made and offered for sharing" 'data-act="share"'
     check "the archive path is shown" 'Demo_Phone_DEMO0123456789_20260921-184012.tar'
+    # A backup that lost a partition: the result stays on screen, and the list says so.
+    dom=$("$CHROME" --headless --no-sandbox --disable-gpu --virtual-time-budget=12000 --dump-dom "file://$PAGE?lang=$lang&demo=incomplete#backup" 2>/dev/null)
+    check "an incomplete backup is kept on screen" 'class="presult bad" id="progResult" role="alert"><p id="progResultText">[^<]*nvram'
+    check "and marked in the list" 'class="miss">[^<]*nvram'
+    # A backup that was running when the page opened is shown, followed to its end and listed.
+    dom=$("$CHROME" --headless --no-sandbox --disable-gpu --virtual-time-budget=20000 --dump-dom "file://$PAGE?lang=$lang&demo=running#backup" 2>/dev/null)
+    check "a running backup is picked up" 'id="progTitle" class="ltr">Demo_Phone'
+    check "and followed to its end" 'id="progResult" role="status"'
+    check "and listed when done" 'data-name="Demo_Phone_DEMO0123456789_20261009-211407"'
     dom=$("$CHROME" --headless --no-sandbox --disable-gpu --virtual-time-budget=6000 --dump-dom "file://$PAGE?lang=$lang&demo=verify#backup" 2>/dev/null)
     check "verify ran through spawn" 'data-name="Demo_Phone_DEMO0123456789_20260921-184012".*color:var(--ok)">✓'
     check "no button left busy" 'data-act="verify">'

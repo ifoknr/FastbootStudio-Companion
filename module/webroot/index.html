@@ -134,13 +134,16 @@
         <div id="progGhost"></div>
         <div class="meter big"><i id="progBar"></i></div>
         <p class="note" id="progEta"></p>
+        <p class="note warn" id="progNote" hidden></p>
+        <div class="presult" id="progResult" hidden><p id="progResultText"></p><button class="btn-s" id="progDismiss" type="button" data-i="job.dismiss"></button></div>
+        <button class="btn-s danger" id="progCancel" type="button" hidden></button>
         <div class="prog" id="progRows"></div>
       </div>
       </div>
       <div class="stack">
       <div class="card">
         <h3><span data-i="backup.saved"></span><span class="chip mute ltr" id="backupRoot"></span></h3>
-        <div class="blist" id="backupList"></div>
+        <div class="blist" id="backupList" tabindex="-1"></div>
         <p class="note" data-i="backup.format"></p>
         <button class="btn-s" id="restoreHelp" type="button" data-i="restore.title" style="margin-top:.8rem"></button>
         <div class="links" data-links></div>
