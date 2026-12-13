@@ -61,11 +61,12 @@ const FX = (() => {
     });
   }
 
-  /* sound: a pool of <audio> elements (they also play with the ring switch on silent), unlocked on
-     the first real tap because WebViews only start audio inside a user gesture */
+  /* sound: a pool of <audio> elements, unlocked on the first real tap because WebViews only start
+     audio inside a user gesture */
   const SRC = 'click.mp3', VOL = 0.55;
-  let on = true, pool = [], at = 0, unlocked = false;
-  try { on = localStorage.getItem('fbs.sound') !== '0'; } catch { /* default on */ }
+  // Off until switched on in Tools: an <audio> element plays even with the phone on silent.
+  let on = false, pool = [], at = 0, unlocked = false;
+  try { on = localStorage.getItem('fbs.sound') === '1'; } catch { /* default off */ }
   function unlock() {
     if (unlocked) return;
     unlocked = true;
