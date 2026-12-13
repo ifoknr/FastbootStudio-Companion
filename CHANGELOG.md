@@ -2,6 +2,22 @@
 
 <!-- The "## vX.Y.Z" section is the release notes and the Telegram post (.github/scripts/telegram-release.sh): keep it short. -->
 
+## v2.7.0
+- النسخة الناقصة مكتوب عليها وش اللي ما انتسخ
+- البصمة تنحسب وقت القراءة
+- إيقاف النسخ من الواجهة
+- ما يبقى نسخ شغال ولا ملفات مخفية بعد الانقطاع
+- بارتشنات سامسونج الحساسة صارت محمية
+- صوت الأزرار مقفل افتراضياً
+
+**English**
+- An incomplete backup lists what is missing
+- The hash is taken while reading
+- Stop a backup from the WebUI
+- No stray job or hidden files after a cut-off
+- Samsung identity partitions are protected
+- Button sound off by default
+
 ## v2.6.0
 - واجهة جديدة بالنعناعي والجرافيتي، وأيقونة جديدة: Ghosty يقرا كتاب
 - «اسحب للتأكيد» قبل حذف نسخة
