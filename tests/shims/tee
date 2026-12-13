@@ -1,0 +1,25 @@
+#!/bin/sh
+# tee for the fake phone: the real one, except for the image of a three-byte stand-in (see the
+# dd shim). That image is made sparse at the size sysfs claims: half of it at once, all of it
+# when the input ends; the input (the stand-in line) is passed on for sha256sum.
+#   FAKE_TEE_FLIP=<partition>   one byte of that image is changed after the copy, as a fault
+#                               between the read and the disk would
+real=$(command -pv tee)
+ddr=$(command -pv dd)
+img=$1
+name=${img##*/}
+name=${name%.img}
+dev=$(sed -n "s/ $name\$//p" "$FBS_ROOT/dev-names" 2>/dev/null)
+if [ -n "$dev" ] && [ "$(wc -c < "$FBS_ROOT/dev/block/$dev")" -eq 3 ]; then
+    read -r sectors < "$FBS_ROOT/sys/class/block/$dev/size"
+    "$ddr" if=/dev/null of="$img" bs=512 seek="$((sectors / 2))" 2>/dev/null
+    cat
+    "$ddr" if=/dev/null of="$img" bs=512 seek="$sectors" 2>/dev/null
+    exit 0
+fi
+"$real" "$@"
+rc=$?
+if [ "${FAKE_TEE_FLIP:-}" = "$name" ]; then
+    printf 'X' | "$ddr" of="$img" bs=1 seek=7 conv=notrunc 2>/dev/null
+fi
+exit $rc

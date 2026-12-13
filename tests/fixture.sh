@@ -82,6 +82,8 @@ while read -r name sectors; do
     w "sys/class/block/$dev/size" "$sectors"
     w "sys/class/block/$dev/partition" "$i"
     ln -s "../../../$dev" "$R/dev/block/platform/bootdevice/by-name/$name"
+    # For the dd and tee shims: which partition a device is.
+    echo "$dev $name" >> "$R/dev-names"
     i=$((i + 1))
 done <<'EOF'
 lk_a 8
@@ -107,6 +109,12 @@ misc 8
 super 18874368
 userdata 234881024
 EOF
+# Mounted while a backup reads them: nvdata by its device, persist by its link.
+w proc/mounts '/dev/block/dm-4 / ext4 ro,seclabel 0 0
+/dev/block/mmcblk0p4 /mnt/vendor/nvdata ext4 rw,nosuid,nodev 0 0
+/dev/block/platform/bootdevice/by-name/persist /mnt/vendor/persist ext4 rw,nosuid 0 0
+/dev/block/mmcblk0p1 /mnt/lk ext4 ro 0 0
+tmpfs /dev tmpfs rw,nosuid 0 0'
 # The preloader lives in the eMMC boot area and has no by-name link here.
 head -c 4096 /dev/urandom > "$R/dev/block/mmcblk0boot0"
 w sys/class/block/mmcblk0boot0/size 8

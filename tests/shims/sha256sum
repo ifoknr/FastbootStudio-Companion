@@ -1,10 +1,14 @@
 #!/bin/sh
-# sha256sum for the fake phone: the real one, except that the 9 GiB stand-in images get a
-# made-up hash (reading them takes too long for a test) and FAKE_SHA_EMPTY=<file> answers
-# nothing, as a tool that broke would.
-[ "${FAKE_SHA_EMPTY:-}" = "$1" ] && exit 0
-if [ $# -eq 1 ] && [ "$(stat -c %s "$1" 2>/dev/null || echo 0)" -gt 1073741824 ]; then
-    printf '%064d  %s\n' 0 "$1"
-    exit 0
+# sha256sum for the fake phone: the real one, except that a 9 GiB stand-in image (see the dd
+# and tee shims) gets the hash of the stand-in line it was made from (reading it would take too
+# long for a test), and FAKE_SHA_EMPTY=<file> answers nothing, as a tool that broke would.
+[ $# -ge 1 ] && [ "${FAKE_SHA_EMPTY:-}" = "$1" ] && exit 0
+if [ $# -eq 1 ]; then
+    size=$(stat -c %s "$1" 2>/dev/null || echo 0)
+    if [ "$size" -gt 1073741824 ]; then
+        h=$(echo "fbs-fake-sparse $((size / 512))" | "$(command -pv sha256sum)")
+        printf '%s  %s\n' "${h%% *}" "$1"
+        exit 0
+    fi
 fi
 "$(command -pv sha256sum)" "$@"

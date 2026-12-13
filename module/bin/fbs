@@ -31,8 +31,14 @@ esac
 . "$FBS_LIB/modules.sh" || exit 1
 
 # A signal ends the job through "exit", so the clean-up a command asked for (trap ... EXIT in
-# backup_run and modules_json) runs under every shell.
-trap 'exit 1' HUP INT TERM
+# job_start and modules_json) runs under every shell. SIG says a signal did it.
+SIG=
+trap 'SIG=1; exit 1' HUP INT TERM
+# The reader of a long job's lines may go away (the WebUI was closed). Without this the next
+# line would kill fbs where it stands, with no clean-up and its dd still copying; ignored, a
+# write fails, and the job goes on to its end (fbs status shows it, fbs cancel stops it).
+trap '' PIPE
+JOBLOG=
 
 usage() {
     cat <<EOF
@@ -52,6 +58,8 @@ fbs $FBS_VERSION ($FBS_CHANNEL), Fastboot Studio Companion
   backup custom <partition>...
                            copy only the partitions named
   archive <folder>         one .tar of a backup, next to its folder (JSON lines)
+  status [seen]            the backup or archive running now, or the last one (JSON)
+  cancel                   stop the backup or archive that is running (JSON)
   share <file>             open Android's share sheet for an archive or a bundle (JSON)
   backups                  the backups on the phone (JSON)
   modules                  installed modules and the conflicts between them (JSON)
@@ -81,6 +89,8 @@ case $cmd in
     verify) verify_run "$@" ;;
     delete) delete_run "$@" ;;
     archive) archive_run "$@" ;;
+    status) status_json "$@" ;;
+    cancel) cancel_run ;;
     share) share_run "$@" ;;
     reboot) reboot_to "$@" ;;
     bundle) bundle_run "$@" ;;

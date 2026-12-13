@@ -92,6 +92,15 @@ for SHN in $SHELLS; do
         '([.parts[] | select(.name == "mmcblk0p23")][0] | .sure == false and .cat == "other") and ([.parts[] | select(.sure == false)] | length == 1)'
     expect "names that would break the lists are left out" jqt "$out" '[.parts[] | select(.name | test("[ \"]"))] | length == 0'
     expect "raw preloader is critical" jqt "$out" '.parts[] | select(.name == "preloader_raw") | .dev == "mmcblk0boot0" and .cat == "critical"'
+    # The eMMC boot area is a preloader only on MediaTek.
+    cp "$R/props" "$R/props.keep"
+    sed -e 's/^ro.soc.manufacturer=.*/ro.soc.manufacturer=QTI/' -e 's/^ro.board.platform=.*/ro.board.platform=kona/' "$R/props.keep" > "$R/props"
+    out2=$(fbs parts)
+    expect "no raw preloader on Qualcomm" jqt "$out2" '([.parts[] | select(.name == "preloader_raw")] | length == 0) and (.parts | length == 23)'
+    mv "$R/props.keep" "$R/props"
+    # Samsung names, in either case, are critical too.
+    # shellcheck disable=SC2086
+    expect "Samsung identity partitions are critical" $SH -c '. "$1/module/lib/common.sh"; for n in sec_efs EFS cpefs steady param up_param SBOOT persistbak; do category "$n"; [ "$CAT" = critical ] || exit 1; done; category USERDATA; [ "$CAT" = never ]' _ "$ROOT"
     expect "super keeps its 9 GiB in sectors" jqt "$out" '.parts[] | select(.name == "super") | .sectors == 18874368 and .cat == "super"'
     expect "userdata is never" jqt "$out" '.parts[] | select(.name == "userdata") | .cat == "never"'
     expect "nvram is critical, boot_a is boot, misc is other" jqt "$out" \
@@ -154,7 +163,11 @@ for SHN in $SHELLS; do
     expect "backup-info mode" grep -q "^mode	companion$" "$dir/backup-info.txt"
     expect "backup-info names the set" grep -q "^set	critical$" "$dir/backup-info.txt"
     expect "written under a hidden name, renamed when done" sh -c '! ls -a "$1" | grep -q "^\.partial-"' _ "$WORK/data/Backups"
-    expect "lock released" test ! -e "$WORK/run/backup.pid"
+    expect "lock released" test ! -e "$WORK/run/job.lock"
+    expect "a whole backup names nothing missing" sh -c '! grep -q "^missing" "$1/backup-info.txt" && test ! -e "$1/INCOMPLETE.txt"' _ "$dir"
+    expect "backup-info says which partitions were mounted" grep -qx "mounted	lk_a:ro nvdata:rw persist:rw" "$dir/backup-info.txt"
+    expect "the job is kept for fbs status" jqt "$(fbs status)" '.running == false and .kind == "backup" and .name == "critical" and .count > 2 and .events[-1].event == "finish"'
+    expect "status gives only the events not seen yet" jqt "$(fbs status 3)" '(.events | length) == .count - 3 and .events[0].event != "plan"'
 
     # ---- backup: boot (current slot only)
     sleep 1
@@ -184,7 +197,20 @@ for SHN in $SHELLS; do
         '([.[] | select(.event == "fail")] | length == 1 and .[0].name == "nvram" and (.[0].msg | startswith("size: 512 of 4096"))) and .[-1].saved == 10 and .[-1].failed == 1'
     dir2=$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')
     expect "the short image is not kept or listed" sh -c 'test ! -e "$1/nvram.img" && ! grep -q nvram "$1/SHA256SUMS" && ! grep -q "^nvram" "$1/backup-info.txt"' _ "$dir2"
+    # A backup that lost a partition says so: in backup-info.txt, in a file next to the
+    # images, in its finish line and in fbs backups.
+    expect "the finish line names what is missing" jql "$out" '.[-1].missing == ["nvram"]'
+    expect "backup-info names what is missing" grep -qx "missing	nvram" "$dir2/backup-info.txt"
+    expect "INCOMPLETE.txt names it too" sh -c 'grep -q "incomplete" "$1/INCOMPLETE.txt" && grep -qx "  nvram" "$1/INCOMPLETE.txt"' _ "$dir2"
+    expect "fbs backups reports it" jqt "$(fbs backups)" '[.items[] | select(.name == "'"${dir2##*/}"'")][0].missing == ["nvram"]'
+    expect "and a whole backup has nothing missing" jqt "$(fbs backups)" '[.items[] | select(.name == "'"${dir##*/}"'")][0].missing == []'
     rm -rf "$dir2"
+    # The image is checked against the bytes that were read, not only against itself.
+    sleep 1
+    out=$(FAKE_TEE_FLIP=nvram fbs backup critical)
+    expect "an image that differs from what was read fails" jql "$out" \
+        '([.[] | select(.event == "fail")] | length == 1 and .[0].name == "nvram" and (.[0].msg | startswith("hash:"))) and .[-1].missing == ["nvram"]'
+    rm -rf "$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')"
     sleep 1
     out=$(FAKE_SHA_EMPTY=seccfg.img fbs backup critical)
     expect "no hash, no image" jql "$out" \
@@ -211,14 +237,74 @@ for SHN in $SHELLS; do
     # ---- backup refusals
     out=$(FAKE_DF_AVAIL=1000 fbs backup critical)
     expect "not enough space" jqt "$out" '.event == "error" and .msg == "space"'
+    out=$(FAKE_DF_NONE=1 fbs backup custom nvram)
+    expect "free space unknown: said, and the backup goes ahead" jql "$out" \
+        '([.[] | select(.event == "warn")][0].msg == "space-unknown") and .[-1].saved == 1'
+    rm -rf "$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')"
+    # A lock left by a job that is gone, or by a process that is not fbs, or from an earlier
+    # boot is taken over; a running fbs keeps its lock.
     mkdir -p "$WORK/run"
+    sh -c : &
+    dead=$!
+    wait $dead
+    ln -sf "$dead:" "$WORK/run/job.lock"
+    sleep 1
+    out=$(fbs backup custom nvram)
+    expect "a dead job's lock is taken over" jql "$out" '.[-1].event == "finish" and .[-1].saved == 1'
+    rm -rf "$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')"
     sleep 300 &
     busy=$!
-    echo $busy > "$WORK/run/backup.pid"
-    out=$(fbs backup critical)
+    ln -sf "$busy:" "$WORK/run/job.lock"
+    sleep 1
+    out=$(fbs backup custom nvram)
     kill $busy
-    rm -f "$WORK/run/backup.pid"
+    expect "a pid that is not fbs does not hold the lock" jql "$out" '.[-1].event == "finish"'
+    rm -rf "$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')"
+    # shellcheck disable=SC2086
+    FAKE_DD_SLOW=super FAKE_DD_SECONDS=30 FBS_ROOT=$R FBS_DATA=$WORK/data FBS_RUN=$WORK/run PATH="$HERE/shims:$PATH" \
+        $SH "$ROOT/module/bin/fbs" backup custom super > /dev/null &
+    job=$!
+    sleep 2
+    out=$(fbs backup critical)
     expect "one backup at a time" jqt "$out" '.msg == "busy"'
+    out=$(fbs archive "${dir##*/}")
+    expect "and no archive meanwhile" jqt "$out" '.msg == "busy"'
+    expect "status shows the running job" jqt "$(fbs status)" '.running == true and .kind == "backup" and .name == "custom super" and .events[0].event == "plan" and (.progress.name == "super")'
+    # What jobs that are gone left behind is cleared by fbs backups, but not what a running
+    # one is writing.
+    : > "$WORK/data/Backups/.partial-old.tar"
+    fbs backups > /dev/null
+    expect "nothing is cleared while a job runs" sh -c 'test -e "$1/.partial-old.tar" && ls -a "$1" | grep -q "^\.partial-Demo"' _ "$WORK/data/Backups"
+    ln -s "$(readlink "$WORK/run/job.lock" | cut -d: -f1):another-boot" "$WORK/run/other.lock"
+    out=$(fbs cancel)
+    wait $job 2>/dev/null
+    expect "cancel stops it" jqt "$out" '.ok == true and .kind == "backup"'
+    expect "a cancelled job says so" jqt "$(fbs status)" '.running == false and .events[-1].msg == "cancelled"'
+    expect "a cancelled backup leaves no folder, no lock and no dd" sh -c '! ls -a "$1" | grep -q "^\.partial-Demo" && test ! -e "$2/job.lock" && ! kill -0 "$(cat "$3")" 2>/dev/null' _ "$WORK/data/Backups" "$WORK/run" "$R/dd.pid"
+    expect "nothing to cancel now" jqt "$(fbs cancel)" '.ok == false and .msg == "none"'
+    fbs backups > /dev/null
+    expect "fbs backups clears what a finished job left" sh -c '! ls -a "$1" | grep -q "^\.partial-"' _ "$WORK/data/Backups"
+    # A lock from before a restart is stale even if its pid is an fbs now.
+    mkdir -p "$R/proc/sys/kernel/random"
+    echo boot-two > "$R/proc/sys/kernel/random/boot_id"
+    mv "$WORK/run/other.lock" "$WORK/run/job.lock"
+    sleep 1
+    out=$(fbs backup custom nvram)
+    expect "a lock from another boot is taken over" jql "$out" '.[-1].event == "finish"'
+    rm -rf "$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')"
+    rm -f "$R/proc/sys/kernel/random/boot_id"
+    # A job killed outright (no clean-up) may leave its copy writing: the next job stops it.
+    mkdir -p "$WORK/data/Backups/.partial-orphan"
+    tail -f /dev/null "$WORK/data/Backups/.partial-orphan/x.img" > /dev/null 2>&1 &
+    orphan=$!
+    ln -sf "999999:" "$WORK/run/job.lock"
+    sleep 1
+    out=$(fbs backup custom nvram)
+    sleep 1
+    expect "a copy left running by a killed job is stopped" sh -c '! kill -0 "$1" 2>/dev/null' _ "$orphan"
+    expect "and its folder removed" test ! -e "$WORK/data/Backups/.partial-orphan"
+    kill $orphan 2>/dev/null
+    rm -rf "$WORK/data/Backups/$(printf '%s\n' "$out" | jq -r 'select(.event == "finish") | .folder')"
     out=$(fbs backup everything)
     expect "unknown set" jqt "$out" '.event == "error"'
 
@@ -245,6 +331,15 @@ for SHN in $SHELLS; do
     : > "$dir/SHA256SUMS"
     out=$(fbs verify "$name")
     expect "an empty list is not a pass" jqt "$out" '.event == "error" and .msg == "empty-sums"'
+    # Hashes in capitals still match; a name that is not a plain file in the folder is not opened.
+    awk '{ print toupper(substr($0, 1, 64)) substr($0, 65) }' "$WORK/sums.keep" > "$dir/SHA256SUMS"
+    out=$(fbs verify "$name")
+    expect "verify takes hashes in capitals" jql "$out" '.[-1] == {"event":"finish","ok":11,"bad":0}'
+    h=$(head -n 1 "$WORK/sums.keep" | cut -c 1-64)
+    { cat "$WORK/sums.keep"; printf '%s  ../%s\n%s  -x.img\n%s  sub/x.img\n' "$h" "$name" "$h" "$h"; } > "$dir/SHA256SUMS"
+    out=$(fbs verify "$name")
+    expect "verify refuses names outside the folder" jql "$out" \
+        '([.[] | select(.event == "file" and .state == "bad-name")] | length == 3) and .[-1] == {"event":"finish","ok":11,"bad":3}'
     cp "$WORK/sums.keep" "$dir/SHA256SUMS"
     out=$(fbs verify ../etc)
     expect "verify stays inside Backups" jqt "$out" '.event == "error"'
@@ -295,7 +390,7 @@ for SHN in $SHELLS; do
     expect "custom needs a name" jqt "$out" '.event == "error"'
     out=$(fbs backups)
     expect "a refused pick leaves no folder" jqt "$out" '.items | length == 3'
-    expect "lock released after a refusal" test ! -e "$WORK/run/backup.pid"
+    expect "lock released after a refusal" test ! -e "$WORK/run/job.lock"
 
     # ---- backup: progress while a big partition copies, and a job that is cut off
     sleep 1
@@ -321,8 +416,22 @@ for SHN in $SHELLS; do
     wait $job 2>/dev/null
     expect "the cut-off job had started copying" test -s "$R/dd.pid"
     expect "a cut-off backup leaves no folder behind" sh -c '! ls -a "$1" | grep -q "^\.partial-"' _ "$WORK/data/Backups"
-    expect "a cut-off backup releases the lock" test ! -e "$WORK/run/backup.pid"
+    expect "a cut-off backup releases the lock" test ! -e "$WORK/run/job.lock"
     expect "and no dd is left running" sh -c '! kill -0 "$(cat "$1")" 2>/dev/null' _ "$R/dd.pid"
+    # The WebUI goes away while a backup runs: its next line has no reader. fbs must not die
+    # there (no clean-up, dd left copying): the backup goes on to its end.
+    rm -f "$R/dd.pid"
+    sleep 1
+    # shellcheck disable=SC2086
+    ( FAKE_DD_SLOW=super FAKE_DD_SECONDS=3 FBS_ROOT=$R FBS_DATA=$WORK/data FBS_RUN=$WORK/run PATH="$HERE/shims:$PATH" \
+        $SH "$ROOT/module/bin/fbs" backup custom super; echo "rc=$?" > "$WORK/gone.rc" ) | head -n 1 > /dev/null
+    n=0
+    while [ ! -e "$WORK/gone.rc" ] && [ $n -lt 30 ]; do sleep 1; n=$((n + 1)); done
+    expect "a backup whose reader went away still finishes" sh -c 'grep -qx "rc=0" "$1"' _ "$WORK/gone.rc"
+    expect "and is listed whole, with the lock given back" jqt "$(fbs status)" '.running == false and .events[-1].event == "finish" and .events[-1].saved == 1'
+    expect "no dd left behind" sh -c '! kill -0 "$(cat "$1")" 2>/dev/null && test ! -e "$2/job.lock"' _ "$R/dd.pid" "$WORK/run"
+    rm -rf "$WORK/data/Backups/$(fbs status | jq -r '.events[-1].folder')"
+    rm -f "$WORK/gone.rc"
     out=$(fbs backups)
     expect "still three backups" jqt "$out" '.items | length == 3'
 
@@ -366,8 +475,10 @@ for SHN in $SHELLS; do
     expect "share reports a missing file" jqt "$out" '.msg == "missing"'
     expect "one share in all" test "$(wc -l < "$R/am.log")" -eq 1
     rm -f "$R/use-content"
+    # An archive cut off before it finished leaves a hidden .tar: deleting the backup takes it too.
+    : > "$WORK/data/Backups/.partial-$cname.tar"
     out=$(fbs delete "$cname")
-    expect "deleting a backup removes its archive too" sh -c 'test ! -e "$1" && test ! -e "$1.tar"' _ "$cdir"
+    expect "deleting a backup removes its archive too" sh -c 'test ! -e "$1" && test ! -e "$1.tar" && test ! -e "${1%/*}/.partial-${1##*/}.tar"' _ "$cdir"
     out=$(fbs backups)
     expect "two backups again" jqt "$out" '.items | length == 2'
 
@@ -475,6 +586,11 @@ for SHN in $SHELLS; do
     expect "serial masked" sh -c '! grep -rq DEMO0123456789 "$1"' _ "$WORK/x"
     expect "MAC masked" sh -c '! grep -rq "3c:84:6a:12:9e:01" "$1"' _ "$WORK/x"
     expect "device.json still JSON after masking" sh -c 'jq -e .model "$1"/*/device.json' _ "$WORK/x"
+    # Wider patterns: a SIM's 20-digit ICCID, the serial in lower case, MACs with dashes or bare.
+    printf 'iccid 89970123456789012345\nsn demo0123456789\nmac 3C-84-6A-12-9E-01\nwlan0 mac=3c846a129e01\nbuild 20260805\n' > "$WORK/red.txt"
+    FBS_ROOT=$R PATH="$HERE/shims:$PATH" $SH -c '. "$1/module/lib/common.sh"; . "$1/module/lib/tools.sh"; redact_files "$2"' _ "$ROOT" "$WORK/red.txt"
+    expect "long numbers, serial in any case and every MAC form masked" sh -c \
+        '! grep -Eqi "8997|demo0123|3c-84|3c846a" "$1" && grep -q "build 20260805" "$1"' _ "$WORK/red.txt"
     rm -rf "$WORK/x"
     sleep 1
     out=$(FAKE_TAR_NOGZ=1 fbs bundle)
