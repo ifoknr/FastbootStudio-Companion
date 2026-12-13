@@ -45,18 +45,32 @@ open_url() {
     fi
 }
 
-# Masks what identifies the phone or its owner: 15-digit numbers (IMEI), the serial and MAC
-# addresses. Edits the files in place.
+# Masks what identifies the phone or its owner: long numbers (an IMEI has 15 digits, a SIM's
+# ICCID 19 or 20), the serial in any case, and MAC addresses with colons, with dashes, or as 12
+# hex digits after a word that names one (mac, bssid, addr). Edits the files in place. A pattern
+# can still miss something, so the WebUI asks to look the file over before sending it.
 redact_files() {
     _serial=$(prop ro.serialno)
     case $_serial in
         '' | *[!A-Za-z0-9]*) _serial=_no_serial_to_mask_ ;;
     esac
+    # The serial as a pattern for either case: "a1B" becomes "[aA]1[bB]".
+    _sp=
+    _rest=$_serial
+    while [ -n "$_rest" ]; do
+        _ch=${_rest%"${_rest#?}"}
+        _rest=${_rest#?}
+        case $_ch in
+            [A-Za-z]) _sp="$_sp[$(printf '%s' "$_ch" | tr 'A-Z' 'a-z')$(printf '%s' "$_ch" | tr 'a-z' 'A-Z')]" ;;
+            *) _sp=$_sp$_ch ;;
+        esac
+    done
     for _f in "$@"; do
         sed -i -E \
-            -e 's/[0-9]{15}/[imei]/g' \
-            -e "s/$_serial/[serial]/g" \
-            -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/[mac]/g' \
+            -e 's/[0-9]{15,20}/[imei]/g' \
+            -e "s/$_sp/[serial]/g" \
+            -e 's/([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}/[mac]/g' \
+            -e 's/([Mm][Aa][Cc]|[Bb][Ss][Ss][Ii][Dd]|[Aa][Dd][Dd][Rr])([^0-9A-Za-z]{1,4})[0-9A-Fa-f]{12}([^0-9A-Fa-f]|$)/\1\2[mac]\3/g' \
             "$_f"
     done
 }
