@@ -27,6 +27,12 @@ reports under `/sdcard/FastbootStudio`.
 
 > ✅ **Stable since 2.5.1.** Its version numbers go along with Fastboot Studio's.
 >
+> **New in 2.6:**
+> - A new mint and graphite WebUI, and a new icon: Ghosty reading a book.
+> - Slide to Confirm before a backup is deleted.
+> - Smoother motion, an About page, and a soft button sound (off until you turn it on).
+> - Backup progress with speed and time left; every image checked for size and hash.
+>
 > **New in 2.5.1:**
 > - Out of beta: the first stable release.
 > - Delete a backup from the phone right in the Backup tab (`fbs delete`).
@@ -66,8 +72,8 @@ install it from your root manager. Updates arrive in the root manager after that
 | 🗂️ **Partitions** | Everything under `by-name` with sizes and a safety tag (critical, boot, never), plus a map of what is inside `super`. Whole disks that Android links under `by-name` are left out, and a link that may be one stays out of the backups |
 | 🧩 **Modules** | Every installed module, and where they get in each other's way: two modules putting the same system file in place, one replacing a whole folder another adds to, the same property set to different values, or one removing (whiteout) what another puts in place |
 | 📜 **Logs** | Live kernel log and logcat with search and filters. Tap an SELinux denial to get a ready `sepolicy.rule` line, or collect all of them at once |
-| 💾 **Backup** | Critical (IMEI, calibration, boot chain), boot (current slot) or full (everything but userdata), each with `SHA256SUMS` and `backup-info.txt`. An image counts only when it is as long as its partition, and every image is checked again after the backup. Free space is shown before you start; verify any backup on the phone; "How to restore" gives the steps (nothing is restored from the page). Or pick the partitions yourself (Custom); a big image shows how far its copy has come, its speed and the time left; a backup can be packed into one `.tar` and handed to Android's share sheet, or its path copied when the phone will not open it |
-| 🛠️ **Tools** | Restart to bootloader, fastbootd, recovery or EDL (Qualcomm), a support bundle with IMEI, serial and MAC addresses masked, the theme and the language |
+| 💾 **Backup** | Critical (IMEI, calibration, boot chain), boot (current slot) or full (everything but userdata), each with `SHA256SUMS` and `backup-info.txt`. An image counts only when it is as long as its partition, and its SHA-256 is taken as it is read and checked again against the saved file. `backup-info.txt` names the partitions that were mounted during the copy, and a backup that lost a partition says so (in the list, in `backup-info.txt` and in `INCOMPLETE.txt`). Free space is shown before you start; verify any backup on the phone; "How to restore" gives the steps (nothing is restored from the page). Or pick the partitions yourself (Custom); a big image shows how far its copy has come, its speed and the time left; a backup can be packed into one `.tar` and handed to Android's share sheet, or its path copied when the phone will not open it. A running backup or archive can be stopped, and the page picks it up again when it is opened during one |
+| 🛠️ **Tools** | Restart to bootloader, fastbootd, recovery or EDL (Qualcomm), a support bundle with IMEI, serial and MAC addresses masked (look it over before you send it), the theme and the language |
 
 Arabic and English, following the phone's language; day and night, following the phone or your choice.
 The page carries its own fonts (Noto Kufi Arabic, Roboto and Roboto Mono, under the SIL Open Font
@@ -102,7 +108,8 @@ A backup folder looks exactly like one made by Fastboot Studio's Backup page:
 ```
 
 A backup is written to a hidden `.partial-…` folder and gets its name only when it is done, so the
-Phone page never offers one that is still being written. `tests/run.sh` checks every key the
+Phone page never offers one that is still being written. A partition that could not be copied is
+listed in `backup-info.txt` (`missing`) and in `INCOMPLETE.txt` in the folder. `tests/run.sh` checks every key the
 Phone page reads, so a change here cannot break it unnoticed.
 
 ## Command line
@@ -114,6 +121,8 @@ Everything the WebUI shows comes from one script, which prints JSON, so it can b
 su -c sh /data/adb/modules/fastboot_studio_companion/bin/fbs info
 su -c sh /data/adb/modules/fastboot_studio_companion/bin/fbs help
 ```
+
+`fbs status` shows the backup or archive that is running (or the last one), and `fbs cancel` stops it.
 
 <a id="help"></a>
 ## Help and news
