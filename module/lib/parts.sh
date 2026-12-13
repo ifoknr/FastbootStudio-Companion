@@ -1,7 +1,8 @@
 # Partitions under by-name, and the logical partitions inside super.
 
 # Prints "name dev" for every partition, plus the MediaTek preloader on eMMC (mmcblk0boot0),
-# which has no by-name link on most phones.
+# which has no by-name link on most phones. Only on MediaTek: elsewhere the eMMC boot area
+# holds something else (or nothing), and is no preloader.
 #
 # A third word says how sure it is that the link is a partition: "part", or "odd" when only
 # one of the two signs of a whole disk shows. Android 10 and later also link the disks
@@ -32,7 +33,7 @@ part_list() {
         echo "$_n $_d $_k"
         case $_n in preloader*) _pre=1 ;; esac
     done
-    if [ $_pre = 0 ] && [ -e "$R/dev/block/mmcblk0boot0" ]; then
+    if [ $_pre = 0 ] && [ -e "$R/dev/block/mmcblk0boot0" ] && [ "$(soc_vendor)" = mediatek ]; then
         echo "preloader_raw mmcblk0boot0 part"
     fi
 }

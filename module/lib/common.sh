@@ -111,10 +111,14 @@ current_slot() {
     printf '%s' "$_s"
 }
 
-# CAT becomes the partition's group: never, super, boot, critical or other.
-# The critical list is the same as PartitionSafety.BrickRisk in the Windows app.
+# CAT becomes the partition's group: never, super, boot, critical or other. The name is
+# matched in any case (older Samsung phones name their links EFS, USERDATA).
+# The critical list is PartitionSafety.BrickRisk in the Windows app, plus the identity and
+# boot partitions it guards on Samsung (OdinFlashPlan) and keeps a copy of (DevicePartition).
 category() {
-    _b=${1%_a}
+    _b=$1
+    case $_b in *[A-Z]*) _b=$(printf '%s' "$_b" | tr 'A-Z' 'a-z') ;; esac
+    _b=${_b%_a}
     _b=${_b%_b}
     case $_b in
         userdata) CAT=never ;;
@@ -129,7 +133,9 @@ category() {
             ssd | keystore | prov | dip | mdtp | mdtpsecapp | dsp | \
             preloader | preloader_raw | lk | tee | tee1 | tee2 | sspm | spmfw | scp | mcupm | dpm | \
             gz | gz1 | gz2 | pi_img | md1img | md1dsp | nvram | nvdata | nvcfg | protect1 | protect2 | \
-            proinfo | seccfg | efuse | sec1 | otp | persistent) CAT=critical ;;
+            proinfo | seccfg | efuse | sec1 | otp | persistent | \
+            sec_efs | cpefs | steady | keystorage | keyrefuge | param | up_param | sboot | \
+            persistbak | efs_backup | oeminfo) CAT=critical ;;
         *) CAT=other ;;
     esac
 }
