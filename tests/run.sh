@@ -521,6 +521,8 @@ for SHN in $SHELLS; do
     expect "only one reboot ran" test "$(wc -l < "$R/reboot.log")" -eq 1
 
     # ---- modules and their conflicts
+    # A fresh install has no run dir yet. The scan has to create it, not fail the redirect.
+    rm -rf "$WORK/run"
     out=$(fbs modules)
     expect "modules is JSON" jqt "$out" '.modules | length == 10'
     expect "an odd folder name is listed whole and not scanned" jqt "$out" '.modules[] | select(.id == "odd \"id") | .files == 0'

@@ -543,7 +543,14 @@ const Log = {
   gen: 0,
   MAX: 3000,
 
-  kick() { if (!this.timer && !this.busy) { this.delay = 1000; this.poll(); } else this.render(); },
+  kick() {
+    this.render();
+    if (this.busy) return;
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.delay = 1000;
+    this.poll();
+  },
 
   match(l) {
     if (l.gap) return this.lvl === 'all' && !this.q;
@@ -571,6 +578,7 @@ const Log = {
     const arr = this.lines[src];
     const tail = arr.length ? arr[arr.length - 1] : null;
     let added = 0;
+    let failed = false;
     try {
       let args;
       if (src === 'kernel') args = ['log', 'kernel', '400'];
@@ -594,9 +602,9 @@ const Log = {
         this.append(fresh);
         added = fresh.length;
       }
-    } catch { /* try again on the next delay */ }
+    } catch { failed = true; }
     this.busy = false;
-    if (gen !== this.gen || added) this.delay = 1000;
+    if (gen !== this.gen || added || failed) this.delay = 1000;
     else this.delay = Math.min(this.delay * 2, 8000);
     this.timer = setTimeout(() => this.poll(), this.delay);
   },
@@ -882,6 +890,8 @@ function backupView() {
   $('#progEta').textContent = '';
   $('#progNote').hidden = true;
   $('#progNote').className = 'note warn';
+  delete $('#progNote').dataset.hash;
+  delete $('#progNote').dataset.warn;
   $('#progResult').hidden = true;
   const cancel = $('#progCancel');
   cancel.hidden = false;
@@ -905,6 +915,7 @@ function backupView() {
     } else if (ev.event === 'warn') {
       const n = $('#progNote');
       delete n.dataset.hash;
+      n.dataset.warn = '1';
       n.className = 'note warn';
       n.textContent = T('warn.' + ev.msg) === 'warn.' + ev.msg ? ev.msg : T('warn.' + ev.msg);
       n.hidden = false;
@@ -937,10 +948,12 @@ function backupView() {
         overall(Number(r.querySelector('.st').dataset.kb || 0));
       }
       const n = $('#progNote');
-      n.className = 'note';
-      n.textContent = T('backup.hashNote');
-      n.hidden = false;
-      n.dataset.hash = '1';
+      if (!n.dataset.warn) {
+        n.className = 'note';
+        n.textContent = T('backup.hashNote');
+        n.hidden = false;
+        n.dataset.hash = '1';
+      }
     } else if (ev.event === 'done' || ev.event === 'fail') {
       const st = row(ev.name);
       if (st) {
@@ -968,7 +981,7 @@ function backupView() {
     $('#progGhost').innerHTML = '';
     $('#progEta').textContent = '';
     const note = $('#progNote');
-    if (note.dataset.hash) { note.hidden = true; delete note.dataset.hash; }
+    if (note.dataset.hash && !note.dataset.warn) { note.hidden = true; delete note.dataset.hash; }
     const res = $('#progResult');
     const say = (text, bad) => {
       $('#progResultText').textContent = text;

@@ -55,6 +55,12 @@ modules_json() {
         cat "$RUN/modules.cache"
         return 0
     fi
+    # The scan used to be the first thing that created $RUN. The capture file is
+    # opened before that, so the directory has to exist or the redirect fails.
+    mkdir -p "$RUN" || {
+        echo '{"error":"run-dir"}'
+        return 1
+    }
     _mout=$RUN/modules.out.$$
     _modules_scan > "$_mout"
     _rc=$?
