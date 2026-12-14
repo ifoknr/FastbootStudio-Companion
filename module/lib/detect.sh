@@ -185,9 +185,9 @@ collect() {
     rd "$_bat/charge_full"; num "$REPLY"; _full=$N
     rd "$_bat/charge_full_design"; num "$REPLY"; _design=$N
     I_BAT_HEALTH=null
-    # Both are in µAh (about 5 000 000), so the product stays inside 32 bits.
-    if [ "$_full" != null ] && [ "$_design" != null ] && [ "$_design" -gt 0 ]; then
-        I_BAT_HEALTH=$((_full * 100 / _design))
+    if [ "$_full" != null ] && [ "$_design" != null ] && [ "$_full" -ge 0 ] && [ "$_design" -gt 0 ]; then
+        pct_of "$_full" "$_design"
+        I_BAT_HEALTH=$PCT
     fi
 
     I_MEM_TOTAL=null

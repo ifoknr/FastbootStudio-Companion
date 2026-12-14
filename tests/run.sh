@@ -12,6 +12,32 @@ trap 'rm -rf "$WORK"' EXIT
 total=0
 fails=0
 
+# The log joiner lives in the WebUI. One repeated line must not eat its neighbors, and a
+# batch that only still holds the last stored line (logcat -t) must not look like a gap.
+node -e '
+const fs = require("fs");
+const src = fs.readFileSync("'"$ROOT"'/module/webroot/app.js", "utf8");
+const start = src.indexOf("function logOverlap(");
+if (start < 0) { console.error("logOverlap missing"); process.exit(1); }
+let i = src.indexOf("{", start), depth = 0, end = -1;
+for (let k = i; k < src.length; k++) {
+  if (src[k] === "{") depth++;
+  else if (src[k] === "}" && --depth === 0) { end = k + 1; break; }
+}
+eval(src.slice(start, end));
+const eq = (a, b, name) => { if (a !== b) { console.error(name, a, "!=", b); process.exit(1); } };
+eq(logOverlap(["A","B","C"], ["C","D"]), 1, "last line only");
+eq(logOverlap(["A","B","C"], ["A","B","C","D"]), 3, "full window");
+eq(logOverlap(["A","A"], ["A","B","A","C"]), 3, "rightmost copy");
+eq(logOverlap(["A","B","C"], ["X"]), -1, "gap");
+eq(logOverlap([], ["A"]), 0, "first batch");
+eq(logOverlap(["A","B","C"], ["B","C","D"]), 2, "suffix");
+' || {
+    echo "  FAIL log overlap"
+    fails=$((fails + 1))
+}
+total=$((total + 1))
+
 pass() { total=$((total + 1)); }
 fail() {
     total=$((total + 1))
@@ -191,6 +217,9 @@ for SHN in $SHELLS; do
         want=$(awk -v n="$sh_n" 'BEGIN { printf "%.0f", n * 512 }')
         expect "bytes_of $sh_n" test "$($SH -c '. "$1"; bytes_of "$2"; echo "$BYTES"' _ "$ROOT/module/lib/common.sh" "$sh_n")" = "$want"
     done
+    expect "pct_of 30000000/30000000" test "$($SH -c '. "$1"; pct_of "$2" "$3"; echo "$PCT"' _ "$ROOT/module/lib/common.sh" 30000000 30000000)" = 100
+    expect "pct_of 25000000/50000000" test "$($SH -c '. "$1"; pct_of "$2" "$3"; echo "$PCT"' _ "$ROOT/module/lib/common.sh" 25000000 50000000)" = 50
+    expect "pct_of 1/3" test "$($SH -c '. "$1"; pct_of "$2" "$3"; echo "$PCT"' _ "$ROOT/module/lib/common.sh" 1 3)" = 33
     sleep 1
     out=$(FAKE_DD_SHORT=nvram fbs backup critical)
     expect "a short copy fails that partition" jql "$out" \
@@ -492,6 +521,8 @@ for SHN in $SHELLS; do
     expect "only one reboot ran" test "$(wc -l < "$R/reboot.log")" -eq 1
 
     # ---- modules and their conflicts
+    # A fresh install has no run dir yet. The scan has to create it, not fail the redirect.
+    rm -rf "$WORK/run"
     out=$(fbs modules)
     expect "modules is JSON" jqt "$out" '.modules | length == 10'
     expect "an odd folder name is listed whole and not scanned" jqt "$out" '.modules[] | select(.id == "odd \"id") | .files == 0'
@@ -534,6 +565,13 @@ for SHN in $SHELLS; do
     wait $m1
     expect "two scans at once give the same answer" test "$out" = "$(cat "$WORK/m1.json")"
     expect "a dead scan's folder is removed" sh -c '! ls "$1" | grep -q "^scan"' _ "$WORK/run"
+    nmod=$(fbs modules | jq '.modules | length')
+    mkdir -p "$R/data/adb/modules/cache_extra"
+    printf 'name=Extra\nversion=1\nauthor=t\n' > "$R/data/adb/modules/cache_extra/module.prop"
+    expect "modules cache keeps the old count" jqt "$(fbs modules)" ".modules | length == $nmod"
+    expect "modules fresh sees the added module" jqt "$(fbs modules fresh)" ".modules | length == $((nmod + 1))"
+    rm -rf "$R/data/adb/modules/cache_extra"
+    fbs modules fresh >/dev/null
     out=$(fbs report)
     expect "report counts conflicts" sh -c 'printf "%s" "$1" | grep -q "^Conflicts  *$2 between modules$"' _ "$out" "$nconf"
 

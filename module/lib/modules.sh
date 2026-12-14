@@ -13,13 +13,36 @@
 
 MOD_DIRS="system vendor product system_ext odm"
 
-# fbs modules
+# A finished walk, reused for 5 seconds. facts and the Windows app ask twice in a row.
+# "fresh" scans again. The run-dir failure is never stored.
+_mod_cached() {
+    [ -s "$RUN/modules.cache" ] || return 1
+    _now=$(date +%s 2>/dev/null) || return 1
+    case "$_now" in *[!0-9]*) return 1 ;; esac
+    _then=
+    IFS= read -r _then < "$RUN/modules.cache.t" || return 1
+    case "$_then" in '' | *[!0-9]*) return 1 ;; esac
+    [ $((_now - _then)) -le 5 ]
+}
+
+_mod_store() {
+    [ -s "$1" ] || return 0
+    _line=
+    IFS= read -r _line < "$1" || return 0
+    [ "$_line" = '{"error":"run-dir"}' ] && return 0
+    _now=$(date +%s 2>/dev/null) || return 0
+    case "$_now" in *[!0-9]*) return 0 ;; esac
+    cat "$1" > "$RUN/modules.cache.$$" || return 0
+    printf '%s\n' "$_now" > "$RUN/modules.cache.t.$$" || return 0
+    mv "$RUN/modules.cache.$$" "$RUN/modules.cache" || return 0
+    mv "$RUN/modules.cache.t.$$" "$RUN/modules.cache.t"
+}
+
+# fbs modules [fresh]
 modules_json() {
-    _root=$R/data/adb/modules
-    _w=$RUN/scan
     # One folder per process (the WebUI, the Action button and the Windows app may all scan
     # at once), removed when the process ends however it ends. What a killed scan left
-    # behind goes too, once its process is gone.
+    # behind goes too, once its process is gone. A cache hit still clears those folders.
     for _old in "$RUN"/scan "$RUN"/scan.*; do
         [ -d "$_old" ] || continue
         case ${_old##*.} in
@@ -28,6 +51,27 @@ modules_json() {
         esac
         rm -rf "$_old"
     done
+    if [ "$1" != fresh ] && _mod_cached; then
+        cat "$RUN/modules.cache"
+        return 0
+    fi
+    # The scan used to be the first thing that created $RUN. The capture file is
+    # opened before that, so the directory has to exist or the redirect fails.
+    mkdir -p "$RUN" || {
+        echo '{"error":"run-dir"}'
+        return 1
+    }
+    _mout=$RUN/modules.out.$$
+    _modules_scan > "$_mout"
+    _rc=$?
+    _mod_store "$_mout"
+    cat "$_mout"
+    rm -f "$_mout"
+    return "$_rc"
+}
+
+_modules_scan() {
+    _root=$R/data/adb/modules
     _w=$RUN/scan.$$
     trap 'rm -rf "$RUN/scan.$$"' EXIT
     rm -rf "$_w"
