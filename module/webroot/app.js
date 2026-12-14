@@ -515,6 +515,22 @@ function classify(src, text) {
   return '';
 }
 
+// Where the new batch continues after the stored tail. -1 means the tail is gone (a gap).
+// The longest suffix of the tail wins, then the rightmost copy of it, so one repeated line
+// does not swallow its neighbors, and a batch that only still holds the last line still joins.
+function logOverlap(win, batch) {
+  const w = win.length;
+  for (let n = w; n > 0; n--) {
+    const off = w - n;
+    for (let i = batch.length - n; i >= 0; i--) {
+      let same = true;
+      for (let j = 0; j < n; j++) if (batch[i + j] !== win[off + j]) { same = false; break; }
+      if (same) return i + n;
+    }
+  }
+  return batch.length && w ? -1 : 0;
+}
+
 const Log = {
   src: 'kernel',
   lines: { kernel: [], app: [] },
@@ -565,19 +581,9 @@ const Log = {
         if (!arr[i].gap) win.push(arr[i].text);
       }
       win.reverse();
-      let start = 0;
-      let gap = false;
-      const n = win.length;
-      if (n) {
-        let at = -1;
-        for (let i = batch.length - n; i >= 0; i--) {
-          let same = true;
-          for (let j = 0; j < n; j++) if (batch[i + j] !== win[j]) { same = false; break; }
-          if (same) { at = i; break; }
-        }
-        if (at >= 0) start = at + n;
-        else if (batch.length) gap = true;
-      }
+      const at = logOverlap(win, batch);
+      const start = at < 0 ? 0 : at;
+      const gap = at < 0;
       const fresh = batch.slice(start).map(text => ({
         text, c: classify(src, text), t: src === 'app' && /^\d\d-\d\d \d\d:/.test(text) ? text.slice(0, 18) : null,
       }));
@@ -875,6 +881,7 @@ function backupView() {
   $('#progBar').style.width = '0';
   $('#progEta').textContent = '';
   $('#progNote').hidden = true;
+  $('#progNote').className = 'note warn';
   $('#progResult').hidden = true;
   const cancel = $('#progCancel');
   cancel.hidden = false;
@@ -898,6 +905,7 @@ function backupView() {
     } else if (ev.event === 'warn') {
       const n = $('#progNote');
       delete n.dataset.hash;
+      n.className = 'note warn';
       n.textContent = T('warn.' + ev.msg) === 'warn.' + ev.msg ? ev.msg : T('warn.' + ev.msg);
       n.hidden = false;
     } else if (ev.event === 'plan') {
@@ -929,6 +937,7 @@ function backupView() {
         overall(Number(r.querySelector('.st').dataset.kb || 0));
       }
       const n = $('#progNote');
+      n.className = 'note';
       n.textContent = T('backup.hashNote');
       n.hidden = false;
       n.dataset.hash = '1';

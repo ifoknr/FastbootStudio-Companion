@@ -185,7 +185,7 @@ collect() {
     rd "$_bat/charge_full"; num "$REPLY"; _full=$N
     rd "$_bat/charge_full_design"; num "$REPLY"; _design=$N
     I_BAT_HEALTH=null
-    if [ "$_full" != null ] && [ "$_design" != null ] && [ "$_design" -gt 0 ]; then
+    if [ "$_full" != null ] && [ "$_design" != null ] && [ "$_full" -ge 0 ] && [ "$_design" -gt 0 ]; then
         pct_of "$_full" "$_design"
         I_BAT_HEALTH=$PCT
     fi

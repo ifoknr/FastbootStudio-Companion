@@ -12,6 +12,32 @@ trap 'rm -rf "$WORK"' EXIT
 total=0
 fails=0
 
+# The log joiner lives in the WebUI. One repeated line must not eat its neighbors, and a
+# batch that only still holds the last stored line (logcat -t) must not look like a gap.
+node -e '
+const fs = require("fs");
+const src = fs.readFileSync("'"$ROOT"'/module/webroot/app.js", "utf8");
+const start = src.indexOf("function logOverlap(");
+if (start < 0) { console.error("logOverlap missing"); process.exit(1); }
+let i = src.indexOf("{", start), depth = 0, end = -1;
+for (let k = i; k < src.length; k++) {
+  if (src[k] === "{") depth++;
+  else if (src[k] === "}" && --depth === 0) { end = k + 1; break; }
+}
+eval(src.slice(start, end));
+const eq = (a, b, name) => { if (a !== b) { console.error(name, a, "!=", b); process.exit(1); } };
+eq(logOverlap(["A","B","C"], ["C","D"]), 1, "last line only");
+eq(logOverlap(["A","B","C"], ["A","B","C","D"]), 3, "full window");
+eq(logOverlap(["A","A"], ["A","B","A","C"]), 3, "rightmost copy");
+eq(logOverlap(["A","B","C"], ["X"]), -1, "gap");
+eq(logOverlap([], ["A"]), 0, "first batch");
+eq(logOverlap(["A","B","C"], ["B","C","D"]), 2, "suffix");
+' || {
+    echo "  FAIL log overlap"
+    fails=$((fails + 1))
+}
+total=$((total + 1))
+
 pass() { total=$((total + 1)); }
 fail() {
     total=$((total + 1))
