@@ -103,6 +103,11 @@ function size(bytes) {
 }
 const sectors = s => (s == null ? null : s * 512);
 const celsius = (v, scale) => (v == null ? '–' : (v / scale).toFixed(1) + '°C');
+// Search rebuilds a long list; wait until the typing pauses. A filter tap calls the render itself.
+function afterInput(fn) {
+  let t = 0;
+  return () => { clearTimeout(t); t = setTimeout(fn, 150); };
+}
 
 let toastTimer;
 function toast(msg) {
@@ -451,7 +456,8 @@ function renderParts() {
   $('#partCount').textContent = T('parts.count', list.length, p.parts.length, iso(p.dir));
 }
 
-$('#partQ').addEventListener('input', e => { Parts.q = e.target.value.trim(); renderParts(); });
+const renderPartsLater = afterInput(renderParts);
+$('#partQ').addEventListener('input', e => { Parts.q = e.target.value.trim(); renderPartsLater(); });
 $$('#partF .fbtn').forEach(b => b.addEventListener('click', () => {
   Parts.f = b.dataset.f;
   $$('#partF .fbtn').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
@@ -517,9 +523,11 @@ const Log = {
   paused: false,
   timer: null,
   busy: false,
+  delay: 1000,
+  gen: 0,
   MAX: 3000,
 
-  kick() { if (!this.timer && !this.busy) this.poll(); else this.render(); },
+  kick() { if (!this.timer && !this.busy) { this.delay = 1000; this.poll(); } else this.render(); },
 
   match(l) {
     if (l.gap) return this.lvl === 'all' && !this.q;
@@ -543,18 +551,31 @@ const Log = {
     if (S.view !== 'log' || this.paused || document.hidden) return;
     this.busy = true;
     const src = this.src;
+    const gen = this.gen;
     const arr = this.lines[src];
-    const last = arr.length ? arr[arr.length - 1] : null;
+    const tail = arr.length ? arr[arr.length - 1] : null;
+    let added = 0;
     try {
       let args;
       if (src === 'kernel') args = ['log', 'kernel', '400'];
-      else args = ['log', 'app', last && last.t ? last.t : '300'];
+      else args = ['log', 'app', tail && tail.t ? tail.t : '300'];
       const batch = (await fbs(...args)).split('\n').filter(Boolean);
+      const win = [];
+      for (let i = arr.length - 1; i >= 0 && win.length < 3; i--) {
+        if (!arr[i].gap) win.push(arr[i].text);
+      }
+      win.reverse();
       let start = 0;
       let gap = false;
-      if (last) {
-        const i = batch.lastIndexOf(last.text);
-        if (i >= 0) start = i + 1;
+      const n = win.length;
+      if (n) {
+        let at = -1;
+        for (let i = batch.length - n; i >= 0; i--) {
+          let same = true;
+          for (let j = 0; j < n; j++) if (batch[i + j] !== win[j]) { same = false; break; }
+          if (same) { at = i; break; }
+        }
+        if (at >= 0) start = at + n;
         else if (batch.length) gap = true;
       }
       const fresh = batch.slice(start).map(text => ({
@@ -565,10 +586,13 @@ const Log = {
         arr.push(...fresh);
         if (arr.length > this.MAX) arr.splice(0, arr.length - this.MAX);
         this.append(fresh);
+        added = fresh.length;
       }
-    } catch { /* try again next second */ }
+    } catch { /* try again on the next delay */ }
     this.busy = false;
-    this.timer = setTimeout(() => this.poll(), 1000);
+    if (gen !== this.gen || added) this.delay = 1000;
+    else this.delay = Math.min(this.delay * 2, 8000);
+    this.timer = setTimeout(() => this.poll(), this.delay);
   },
 
   append(fresh) {
@@ -610,9 +634,12 @@ function switchSource(src) {
   Log.render();
   clearTimeout(Log.timer);
   Log.timer = null;
+  Log.gen++;
+  Log.delay = 1000;
   if (!Log.busy) Log.poll();
 }
-$('#logQ').addEventListener('input', e => { Log.q = e.target.value.trim().toLowerCase(); Log.render(); });
+const renderLogLater = afterInput(() => Log.render());
+$('#logQ').addEventListener('input', e => { Log.q = e.target.value.trim().toLowerCase(); renderLogLater(); });
 $$('#logF .fbtn[data-l]').forEach(b => b.addEventListener('click', () => {
   Log.lvl = b.dataset.l;
   $$('#logF .fbtn[data-l]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
@@ -696,7 +723,7 @@ const groupOf = x => (x.cat === 'critical' || x.cat === 'boot' ? x.cat : x.cat =
 function saveCustom() {
   try { localStorage.setItem('fbs.custom', JSON.stringify([...Custom.picked])); } catch { /* per-session only */ }
 }
-function renderCustom() {
+function customTotals() {
   const all = S.parts?.parts || [];
   // A partition that is gone, or may no longer be picked, leaves the pick.
   const ok = new Set(all.filter(pickable).map(x => x.name));
@@ -720,9 +747,15 @@ function renderCustom() {
     b.disabled = !g.length;
     b.setAttribute('aria-pressed', String(g.length > 0 && g.every(x => Custom.picked.has(x.name))));
   });
+  return all;
+}
+function renderCustom() {
+  const all = customTotals();
   const q = Custom.q.toLowerCase();
   const list = all.filter(x => !q || x.name.toLowerCase().includes(q));
-  $('#customRows').innerHTML = list.length ? list.map(x => {
+  const rows = $('#customRows');
+  const top = rows.scrollTop;
+  rows.innerHTML = list.length ? list.map(x => {
     const can = pickable(x);
     const why = can ? '' : x.cat === 'never' ? T('custom.never') : x.sectors == null ? '–' : T('cat.unsure');
     const tag = { critical: ['warn', T('cat.critical')], boot: ['info', T('cat.boot')], super: ['', 'super'], never: ['danger', T('cat.never')] }[x.cat];
@@ -730,16 +763,18 @@ function renderCustom() {
       `<span class="cn"><span class="pn">${esc(x.name)}</span>${why ? `<small>${esc(why)}</small>` : ''}</span>` +
       `${tag ? `<span class="chip ${tag[0]}">${esc(tag[1])}</span>` : ''}<span class="ps">${size(sectors(x.sectors))}</span></label>`;
   }).join('') : `<p class="note">${esc(T('log.empty'))}</p>`;
+  rows.scrollTop = top;
 }
 $('#customRows').addEventListener('change', e => {
   const box = e.target;
   if (!box.matches('input[type="checkbox"]')) return;
   if (box.checked) Custom.picked.add(box.value); else Custom.picked.delete(box.value);
   saveCustom();
-  renderCustom();
+  customTotals();
   renderFree();
 });
-$('#customQ').addEventListener('input', e => { Custom.q = e.target.value.trim(); renderCustom(); });
+const renderCustomLater = afterInput(renderCustom);
+$('#customQ').addEventListener('input', e => { Custom.q = e.target.value.trim(); renderCustomLater(); });
 // One tap takes or drops a whole kind. super is not in a kind: it is picked on its own, being
 // several GiB.
 $$('#customG .fbtn').forEach(b => b.addEventListener('click', () => {
@@ -747,7 +782,8 @@ $$('#customG .fbtn').forEach(b => b.addEventListener('click', () => {
   const allIn = g.every(x => Custom.picked.has(x.name));
   g.forEach(x => { if (allIn) Custom.picked.delete(x.name); else Custom.picked.add(x.name); });
   saveCustom();
-  renderCustom();
+  $$('#customRows input').forEach(box => { if (!box.disabled) box.checked = Custom.picked.has(box.value); });
+  customTotals();
   renderFree();
 }));
 $$('input[name="set"]').forEach(r => r.addEventListener('change', renderCustom));
@@ -861,6 +897,7 @@ function backupView() {
       error = ev;
     } else if (ev.event === 'warn') {
       const n = $('#progNote');
+      delete n.dataset.hash;
       n.textContent = T('warn.' + ev.msg) === 'warn.' + ev.msg ? ev.msg : T('warn.' + ev.msg);
       n.hidden = false;
     } else if (ev.event === 'plan') {
@@ -883,7 +920,6 @@ function backupView() {
         overall(b / 1024);
       }
     } else if (ev.event === 'hash') {
-      // The copy is whole; reading it back for its SHA-256 is the slow part that is left.
       const r = rowOf(ev.name);
       if (r) {
         r.classList.add('hash');
@@ -892,6 +928,10 @@ function backupView() {
         r.querySelector('.st').classList.add('txt');
         overall(Number(r.querySelector('.st').dataset.kb || 0));
       }
+      const n = $('#progNote');
+      n.textContent = T('backup.hashNote');
+      n.hidden = false;
+      n.dataset.hash = '1';
     } else if (ev.event === 'done' || ev.event === 'fail') {
       const st = row(ev.name);
       if (st) {
@@ -918,6 +958,8 @@ function backupView() {
     cancel.hidden = true;
     $('#progGhost').innerHTML = '';
     $('#progEta').textContent = '';
+    const note = $('#progNote');
+    if (note.dataset.hash) { note.hidden = true; delete note.dataset.hash; }
     const res = $('#progResult');
     const say = (text, bad) => {
       $('#progResultText').textContent = text;
@@ -1301,7 +1343,7 @@ async function loadMods() {
   btn.disabled = true;
   btn.textContent = T('mods.scanning');
   try {
-    Mods.data = await fbsJson('modules');
+    Mods.data = await fbsJson('modules', 'fresh');
     renderMods();
   } catch (e) {
     $('#modsSummary').textContent = T('err.generic', e.message || e);
@@ -1455,8 +1497,8 @@ function setLang(choice) {
 
 /* ---------------------------------------------------------------- day and night */
 
-// auto follows the phone; dark and light stick. data-dark tells the header button which
-// icon to show (what a tap switches to).
+// auto follows the phone; dark and light stick. The header cycles auto → dark → light.
+// data-dark is the appearance on screen, and it picks the sun or moon icon.
 const Theme = {
   choice: 'auto',
   media: matchMedia('(prefers-color-scheme: light)'),
@@ -1465,18 +1507,24 @@ const Theme = {
     return t ? t === 'dark' : !this.media.matches;
   },
 };
+function themeStep(choice) {
+  if (choice === 'auto') return 'dark';
+  if (choice === 'dark') return 'light';
+  return 'auto';
+}
 function setTheme(choice) {
   Theme.choice = choice;
   const root = document.documentElement;
   if (choice === 'auto') delete root.dataset.theme; else root.dataset.theme = choice;
   root.dataset.dark = Theme.dark() ? '1' : '0';
   $$('#themeSeg button').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.theme === choice)));
+  const next = themeStep(choice);
   const btn = $('#themeBtn');
-  btn.title = btn.ariaLabel = T(Theme.dark() ? 'theme.toLight' : 'theme.toDark');
+  btn.title = btn.ariaLabel = T(next === 'auto' ? 'theme.toAuto' : next === 'dark' ? 'theme.toDark' : 'theme.toLight');
 }
 Theme.media.addEventListener('change', () => setTheme(Theme.choice));
 $('#themeBtn').addEventListener('click', () => {
-  const next = Theme.dark() ? 'light' : 'dark';
+  const next = themeStep(Theme.choice);
   savePref('theme', next);
   setTheme(next);
 });

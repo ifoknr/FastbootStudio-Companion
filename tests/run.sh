@@ -191,6 +191,9 @@ for SHN in $SHELLS; do
         want=$(awk -v n="$sh_n" 'BEGIN { printf "%.0f", n * 512 }')
         expect "bytes_of $sh_n" test "$($SH -c '. "$1"; bytes_of "$2"; echo "$BYTES"' _ "$ROOT/module/lib/common.sh" "$sh_n")" = "$want"
     done
+    expect "pct_of 30000000/30000000" test "$($SH -c '. "$1"; pct_of "$2" "$3"; echo "$PCT"' _ "$ROOT/module/lib/common.sh" 30000000 30000000)" = 100
+    expect "pct_of 25000000/50000000" test "$($SH -c '. "$1"; pct_of "$2" "$3"; echo "$PCT"' _ "$ROOT/module/lib/common.sh" 25000000 50000000)" = 50
+    expect "pct_of 1/3" test "$($SH -c '. "$1"; pct_of "$2" "$3"; echo "$PCT"' _ "$ROOT/module/lib/common.sh" 1 3)" = 33
     sleep 1
     out=$(FAKE_DD_SHORT=nvram fbs backup critical)
     expect "a short copy fails that partition" jql "$out" \
@@ -534,6 +537,13 @@ for SHN in $SHELLS; do
     wait $m1
     expect "two scans at once give the same answer" test "$out" = "$(cat "$WORK/m1.json")"
     expect "a dead scan's folder is removed" sh -c '! ls "$1" | grep -q "^scan"' _ "$WORK/run"
+    nmod=$(fbs modules | jq '.modules | length')
+    mkdir -p "$R/data/adb/modules/cache_extra"
+    printf 'name=Extra\nversion=1\nauthor=t\n' > "$R/data/adb/modules/cache_extra/module.prop"
+    expect "modules cache keeps the old count" jqt "$(fbs modules)" ".modules | length == $nmod"
+    expect "modules fresh sees the added module" jqt "$(fbs modules fresh)" ".modules | length == $((nmod + 1))"
+    rm -rf "$R/data/adb/modules/cache_extra"
+    fbs modules fresh >/dev/null
     out=$(fbs report)
     expect "report counts conflicts" sh -c 'printf "%s" "$1" | grep -q "^Conflicts  *$2 between modules$"' _ "$out" "$nconf"
 

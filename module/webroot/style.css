@@ -20,7 +20,7 @@
 /* Dark */
 :root, :root[data-theme="dark"] {
   --bg: #0A0A0B; --rail: #0F1012; --surface: #141517; --raised: #1E2023; --hover: #26292D; --line: #2A2D31;
-  --text: #F2F3F4; --dim: #C3C6CA; --faint: #A3A7AD;
+  --text: #F2F3F4; --dim: #D0D3D7; --faint: #B6BABF;
   --accent: #7BE3C8; --accent-ink: #06231C; --accent-text: #7BE3C8; --accent-soft: #10251F; --accent-line: rgba(123, 227, 200, .22);
   --btn: #1C2F2A; --on-btn: #A8EBD9; --btn-ring: rgba(123, 227, 200, .16);
   --warn: #FFC46B; --warn-soft: #33280F; --warn-line: rgba(255, 196, 107, .2);
@@ -114,14 +114,14 @@ main { padding: .75rem 1rem calc(var(--bottom) + 7rem); max-width: 1500px; margi
 }
 .nav[data-back] .ind { transition: inset-inline-start 200ms var(--e-soft), inset-inline-end 360ms var(--e-soft); }
 .nav button {
-  position: relative; z-index: 1; min-height: 3.1rem; min-width: 0; background: none; border: 0; border-radius: 999px; padding: 0 .1rem;
+  position: relative; z-index: 1; min-height: 3.4rem; min-width: 0; background: none; border: 0; border-radius: 999px; padding: 0 .1rem;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .15rem;
   font-size: .68rem; font-weight: 500; color: var(--faint); cursor: pointer; transition: color 200ms ease;
 }
 .nav button > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav svg { width: 1.2rem; height: 1.2rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; display: block; }
 .nav .ico { display: grid; place-items: center; }
-.nav button[aria-selected="true"] { color: var(--accent-ink); font-weight: 600; }
+.nav button[aria-selected="true"] { color: var(--accent-ink); font-weight: 700; }
 
 /* ---------- cards and text */
 .card { background: var(--surface); box-shadow: var(--ring); border-radius: 1rem; padding: 1rem; min-width: 0; }
@@ -243,7 +243,7 @@ main { padding: .75rem 1rem calc(var(--bottom) + 7rem); max-width: 1500px; margi
 }
 .logbox {
   flex: 1 1 0px; min-height: 0; background: var(--surface); box-shadow: var(--ring); border-radius: 1rem;
-  overflow-y: auto; padding: .6rem; direction: ltr; text-align: left; font: .76rem/1.6 var(--mono);
+  overflow-y: auto; padding: .6rem; direction: ltr; text-align: left; font: .82rem/1.65 var(--mono);
 }
 .logbox p { margin: 0; padding: .05rem .35rem; border-radius: .3rem; white-space: pre-wrap; word-break: break-word; color: var(--dim); }
 .logbox p.w { color: var(--warn); }
@@ -420,7 +420,7 @@ pre.code .hit { color: var(--danger); }
     height: max(30rem, calc(100dvh - var(--chrome, 80px) - 3.5rem));
   }
   .toast { bottom: calc(var(--bottom) + 1.5rem); }
-  .logbox { font-size: .78rem; }
+  .logbox { font-size: .82rem; }
 }
 @media (min-width: 1200px) {
   #v-device:not([hidden]) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -473,7 +473,7 @@ pre.code .hit { color: var(--danger); }
 /* ---------- backup */
 .card h3 > #backupRoot { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #progTitle { min-width: 0; overflow-wrap: anywhere; }
-#progEta { margin: -.2rem 0 .4rem; font-variant-numeric: tabular-nums; }
+#progEta { margin: -.2rem 0 .4rem; font-family: var(--mono); font-size: .9rem; font-variant-numeric: tabular-nums; color: var(--dim); letter-spacing: .02em; }
 .opt small .sum { display: block; font-variant-numeric: tabular-nums; }
 /* The copy in hand: a bar of its own under the row, gone when the image is done. */
 .prow .meter { display: none; grid-column: 1 / -1; margin: .15rem 0 .3rem; }

@@ -55,6 +55,30 @@ bytes_of() {
     fi
 }
 
+# PCT becomes floor($1 * 100 / $2), $2 > 0. One digit at a time, so full * 100
+# never lands in mksh's signed 32-bit arithmetic (charge_full is in µAh).
+pct_of() {
+    PCT=
+    [ "$2" -gt 0 ] 2>/dev/null || return 1
+    _pn=${1}00
+    _pd=$2
+    _pq=
+    _pr=0
+    while [ -n "$_pn" ]; do
+        _pc=${_pn%"${_pn#?}"}
+        _pn=${_pn#?}
+        _pr=$((_pr * 10 + _pc))
+        _pe=0
+        while [ "$_pr" -ge "$_pd" ]; do
+            _pr=$((_pr - _pd))
+            _pe=$((_pe + 1))
+        done
+        _pq=$_pq$_pe
+    done
+    _pq=${_pq#"${_pq%%[!0]*}"}
+    PCT=${_pq:-0}
+}
+
 # N becomes the free space, in KiB, of the filesystem that holds $1 (or its nearest folder
 # that exists); null when df cannot say.
 free_kb() {

@@ -62,7 +62,7 @@ fbs $FBS_VERSION ($FBS_CHANNEL), Fastboot Studio Companion
   cancel                   stop the backup or archive that is running (JSON)
   share <file>             open Android's share sheet for an archive or a bundle (JSON)
   backups                  the backups on the phone (JSON)
-  modules                  installed modules and the conflicts between them (JSON)
+  modules [fresh]          installed modules and the conflicts between them (JSON)
   verify <folder>          re-check a backup against its SHA256SUMS (JSON lines)
   delete <folder>          remove one backup from the phone (JSON)
   reboot bootloader|fastboot|recovery|edl
@@ -85,7 +85,7 @@ case $cmd in
     last) last_text "$@" ;;
     backup) backup_run "$@" ;;
     backups) backups_json ;;
-    modules) modules_json ;;
+    modules) modules_json "$@" ;;
     verify) verify_run "$@" ;;
     delete) delete_run "$@" ;;
     archive) archive_run "$@" ;;
